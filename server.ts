@@ -1,0 +1,445 @@
+import "dotenv/config";
+import express from "express";
+import path from "path";
+import { fileURLToPath } from "url";
+import { GoogleGenAI } from "@google/genai";
+import {
+  buildSpeechStyleDirective,
+  getToneById,
+  getVoiceById,
+  type EngineQuality,
+  type ExpressivenessLevel,
+  type SpeakingPace,
+} from "./src/data/catalog.ts";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Dedicated module-scope audioAi client using v1beta as required by Gemini 3.8 TTS models
+const audioAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: "v1beta",
+  httpOptions: {
+    headers: {
+      "User-Agent": "aistudio-build",
+    },
+  },
+});
+
+const MAX_TEXT_LENGTH = 4000;
+const MAX_CUSTOM_DIRECTION = 300;
+const MAX_DIALOGUE_TURNS = 16;
+
+// Bounded in-memory cache for voice preview clips (voiceId:toneId -> base64 WAV)
+const previewCache = new Map<string, { audioBase64: string; mimeType: string }>();
+const MAX_PREVIEW_CACHE = 64;
+
+function setPreviewCache(
+  key: string,
+  value: { audioBase64: string; mimeType: string }
+) {
+  if (previewCache.size >= MAX_PREVIEW_CACHE) {
+    const oldestKey = previewCache.keys().next().value;
+    if (oldestKey) {
+      previewCache.delete(oldestKey);
+    }
+  }
+  previewCache.set(key, value);
+}
+
+function isTransientError(err: unknown): boolean {
+  const status = getErrorStatus(err);
+  return status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+function getErrorStatus(err: unknown): number | undefined {
+  if (!err || typeof err !== "object") return undefined;
+  const record = err as Record<string, unknown>;
+  if (typeof record.status === "number") return record.status;
+  if (typeof record.code === "number") return record.code;
+  if (
+    record.error &&
+    typeof record.error === "object" &&
+    typeof (record.error as Record<string, unknown>).code === "number"
+  ) {
+    return (record.error as Record<string, unknown>).code as number;
+  }
+  return undefined;
+}
+
+function mapGeminiError(err: unknown): { status: number; messageFa: string } {
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  const status = getErrorStatus(err);
+
+  if (
+    status === 403 ||
+    rawMessage.includes("PERMISSION_DENIED") ||
+    rawMessage.includes("API_KEY_INVALID") ||
+    !process.env.GEMINI_API_KEY
+  ) {
+    return {
+      status: 403,
+      messageFa:
+        "کلید دسترسی سرویس صوتی تنظیم نشده یا معتبر نیست. لطفاً کلید API را در بخش Settings > Secrets بررسی کنید.",
+    };
+  }
+
+  if (status === 429 || rawMessage.includes("RESOURCE_EXHAUSTED")) {
+    return {
+      status: 429,
+      messageFa:
+        "سقف درخواست‌های سرویس صوتی در این لحظه پر شده است. چند لحظه صبر کنید و دوباره تلاش کنید.",
+    };
+  }
+
+  if (status === 400 || rawMessage.includes("INVALID_ARGUMENT")) {
+    return {
+      status: 400,
+      messageFa:
+        "متن یا تنظیمات ارسال‌شده توسط سرویس صوتی پذیرفته نشد. لطفاً متن را بررسی کرده و دوباره امتحان کنید.",
+    };
+  }
+
+  return {
+    status: 500,
+    messageFa:
+      "در تولید فایل صوتی خطایی رخ داد. لطفاً چند لحظه بعد دوباره تلاش کنید.",
+  };
+}
+
+async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+  let attempt = 0;
+  let lastError: unknown;
+  while (attempt <= maxRetries) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      if (attempt === maxRetries || !isTransientError(err)) {
+        throw err;
+      }
+      const delayMs = 600 * Math.pow(2, attempt);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      attempt += 1;
+    }
+  }
+  throw lastError;
+}
+
+function normalizePace(value: unknown): SpeakingPace {
+  if (value === "slow" || value === "normal" || value === "fast") return value;
+  return "normal";
+}
+
+function normalizeIntensity(value: unknown): ExpressivenessLevel {
+  if (value === "subtle" || value === "balanced" || value === "expressive") {
+    return value;
+  }
+  return "balanced";
+}
+
+function normalizeEngine(value: unknown): EngineQuality {
+  return value === "studio" ? "studio" : "standard";
+}
+
+async function generateSingleSpeakerAudio(params: {
+  text: string;
+  voiceId: string;
+  toneId: string;
+  pace: SpeakingPace;
+  intensity: ExpressivenessLevel;
+  customDirection?: string;
+  engine: EngineQuality;
+}): Promise<{ audioBase64: string; mimeType: string; model: string }> {
+  const voice = getVoiceById(params.voiceId);
+  const tone = getToneById(params.toneId);
+
+  const hasVocalCue = /<(breath|laugh|gasp|sigh)>|\|[^|]+\|/.test(params.text);
+  const model =
+    params.engine === "studio" || voice.prefersStudioEngine || hasVocalCue
+      ? "gemini-3.8-flash-tts"
+      : "gemini-3.8-flash-lite-tts";
+
+  const style = buildSpeechStyleDirective({
+    voice,
+    tone,
+    pace: params.pace,
+    intensity: params.intensity,
+    customDirection: params.customDirection,
+  });
+
+  const interaction = await withRetry(() =>
+    audioAi.interactions.create({
+      model,
+      input: [
+        {
+          type: "text",
+          text: params.text,
+          annotations: [
+            {
+              type: "speech_metadata",
+              style,
+            },
+          ],
+        },
+      ],
+      response_format: { type: "audio" },
+      generation_config: {
+        speech_config: [
+          {
+            voice: voice.geminiVoice,
+          },
+        ],
+      },
+      store: false,
+    })
+  );
+
+  const audio = interaction.output_audio;
+  if (!audio?.data) {
+    throw new Error("Empty audio output received from Gemini TTS.");
+  }
+
+  return {
+    audioBase64: audio.data,
+    mimeType: audio.mime_type || "audio/wav",
+    model,
+  };
+}
+
+async function generateDialogueAudio(params: {
+  turns: Array<{ speaker: "A" | "B"; text: string }>;
+  voiceAId: string;
+  voiceBId: string;
+  toneId: string;
+  pace: SpeakingPace;
+  intensity: ExpressivenessLevel;
+  customDirection?: string;
+}): Promise<{ audioBase64: string; mimeType: string; model: string }> {
+  const voiceA = getVoiceById(params.voiceAId);
+  const voiceB = getVoiceById(params.voiceBId);
+  const tone = getToneById(params.toneId);
+
+  const styleA = buildSpeechStyleDirective({
+    voice: voiceA,
+    tone,
+    pace: params.pace,
+    intensity: params.intensity,
+    customDirection: params.customDirection,
+  });
+
+  const styleB = buildSpeechStyleDirective({
+    voice: voiceB,
+    tone,
+    pace: params.pace,
+    intensity: params.intensity,
+    customDirection: params.customDirection,
+  });
+
+  const inputBlocks = params.turns.map((turn) => {
+    const speakerKey = turn.speaker === "A" ? "SpeakerA" : "SpeakerB";
+    return {
+      type: "text" as const,
+      text: `${speakerKey}: ${turn.text}`,
+      annotations: [
+        {
+          type: "speech_metadata" as const,
+          speaker: speakerKey,
+          style: turn.speaker === "A" ? styleA : styleB,
+        },
+      ],
+    };
+  });
+
+  const model = "gemini-3.8-flash-tts";
+
+  const interaction = await withRetry(() =>
+    audioAi.interactions.create({
+      model,
+      input: inputBlocks,
+      response_format: { type: "audio" },
+      generation_config: {
+        speech_config: {
+          speakers: [
+            { speaker: "SpeakerA", voice: voiceA.geminiVoice },
+            { speaker: "SpeakerB", voice: voiceB.geminiVoice },
+          ],
+        },
+      } as never,
+      store: false,
+    })
+  );
+
+  const audio = interaction.output_audio;
+  if (!audio?.data) {
+    throw new Error("Empty dialogue audio output received from Gemini TTS.");
+  }
+
+  return {
+    audioBase64: audio.data,
+    mimeType: audio.mime_type || "audio/wav",
+    model,
+  };
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: "1mb" }));
+
+  app.post("/api/tts", async (req, res) => {
+    try {
+      const body = req.body ?? {};
+      const mode = body.mode === "dialogue" ? "dialogue" : "single";
+      const toneId = typeof body.toneId === "string" ? body.toneId : "documentary";
+      const pace = normalizePace(body.pace);
+      const intensity = normalizeIntensity(body.intensity);
+      const customDirection =
+        typeof body.customDirection === "string"
+          ? body.customDirection.slice(0, MAX_CUSTOM_DIRECTION).trim()
+          : "";
+
+      if (mode === "single") {
+        const rawText = typeof body.text === "string" ? body.text.trim() : "";
+        if (!rawText) {
+          res.status(400).json({ error: "لطفاً متنی برای تبدیل به گفتار وارد کنید." });
+          return;
+        }
+        if (rawText.length > MAX_TEXT_LENGTH) {
+          res.status(400).json({
+            error: `طول متن نمی‌تواند بیش از ${MAX_TEXT_LENGTH} کاراکتر باشد.`,
+          });
+          return;
+        }
+
+        const voiceId = typeof body.voiceId === "string" ? body.voiceId : "sara";
+        const engine = normalizeEngine(body.engine);
+
+        const result = await generateSingleSpeakerAudio({
+          text: rawText,
+          voiceId,
+          toneId,
+          pace,
+          intensity,
+          customDirection,
+          engine,
+        });
+
+        res.json(result);
+        return;
+      }
+
+      // Dialogue mode validation
+      const rawTurns = Array.isArray(body.turns) ? body.turns : [];
+      const sanitizedTurns: Array<{ speaker: "A" | "B"; text: string }> = [];
+      let totalChars = 0;
+
+      for (const item of rawTurns.slice(0, MAX_DIALOGUE_TURNS)) {
+        if (!item || typeof item !== "object") continue;
+        const speaker = item.speaker === "B" ? "B" : "A";
+        const text = typeof item.text === "string" ? item.text.trim() : "";
+        if (!text) continue;
+        totalChars += text.length;
+        sanitizedTurns.push({ speaker, text });
+      }
+
+      if (sanitizedTurns.length === 0) {
+        res.status(400).json({
+          error: "لطفاً حداقل یک دیالوگ برای ساخت گفت‌وگو وارد کنید.",
+        });
+        return;
+      }
+
+      if (totalChars > MAX_TEXT_LENGTH) {
+        res.status(400).json({
+          error: `مجموع طول دیالوگ‌ها نمی‌تواند بیش از ${MAX_TEXT_LENGTH} کاراکتر باشد.`,
+        });
+        return;
+      }
+
+      const voiceAId = typeof body.voiceAId === "string" ? body.voiceAId : "arash";
+      const voiceBId = typeof body.voiceBId === "string" ? body.voiceBId : "negar";
+
+      const result = await generateDialogueAudio({
+        turns: sanitizedTurns,
+        voiceAId,
+        voiceBId,
+        toneId,
+        pace,
+        intensity,
+        customDirection,
+      });
+
+      res.json(result);
+    } catch (err) {
+      console.error("[/api/tts] Generation error:", err);
+      const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.messageFa });
+    }
+  });
+
+  app.post("/api/tts/preview", async (req, res) => {
+    try {
+      const body = req.body ?? {};
+      const voiceId = typeof body.voiceId === "string" ? body.voiceId : "sara";
+      const toneId = typeof body.toneId === "string" ? body.toneId : "documentary";
+      const voice = getVoiceById(voiceId);
+      const tone = getToneById(toneId);
+      const cacheKey = `${voice.id}:${tone.id}`;
+
+      const cached = previewCache.get(cacheKey);
+      if (cached) {
+        res.json({ ...cached, cached: true });
+        return;
+      }
+
+      const result = await generateSingleSpeakerAudio({
+        text: voice.previewTextFa,
+        voiceId: voice.id,
+        toneId: tone.id,
+        pace: "normal",
+        intensity: "balanced",
+        engine: voice.prefersStudioEngine ? "studio" : "standard",
+      });
+
+      setPreviewCache(cacheKey, {
+        audioBase64: result.audioBase64,
+        mimeType: result.mimeType,
+      });
+
+      res.json({
+        audioBase64: result.audioBase64,
+        mimeType: result.mimeType,
+        cached: false,
+      });
+    } catch (err) {
+      console.error("[/api/tts/preview] Preview error:", err);
+      const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.messageFa });
+    }
+  });
+
+  if (process.env.NODE_ENV === "production") {
+    const distPath = path.resolve(__dirname, "dist");
+    app.use(express.static(distPath));
+    app.get("/{*splat}", (_req, res) => {
+      res.sendFile(path.join(distPath, "index.html"));
+    });
+  } else {
+    const { createServer: createViteServer } = await import("vite");
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: "spa",
+    });
+    app.use(vite.middlewares);
+  }
+
+  const PORT = Number(process.env.PORT) || 3000;
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`Avanegar Persian TTS server running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error("Failed to start server:", err);
+  process.exit(1);
+});
