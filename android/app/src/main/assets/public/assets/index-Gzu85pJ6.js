@@ -11378,7 +11378,7 @@ var Copy = createLucideIcon("copy", [["rect", {
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
-var CreditCard = createLucideIcon("credit-card", [["rect", {
+createLucideIcon("credit-card", [["rect", {
 	width: "20",
 	height: "14",
 	x: "2",
@@ -11538,7 +11538,7 @@ var Plus = createLucideIcon("plus", [["path", {
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
-var RefreshCw = createLucideIcon("refresh-cw", [
+createLucideIcon("refresh-cw", [
 	["path", {
 		d: "M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8",
 		key: "v9h5vc"
@@ -11620,7 +11620,7 @@ var Scissors = createLucideIcon("scissors", [
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
-var ShieldCheck = createLucideIcon("shield-check", [["path", {
+createLucideIcon("shield-check", [["path", {
 	d: "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z",
 	key: "oel41y"
 }], ["path", {
@@ -14247,6 +14247,7 @@ var ArchiveView = ({ records, playingArchiveId, onTogglePlayRecord, onLoadIntoSt
 	});
 };
 // src/utils/api.ts
+var DEFAULT_PUBLIC_API_BASE_URL = "https://ais-pre-72lt2zsmnv32dm7qozywgg-559301554188.europe-west2.run.app";
 function isNativeApp() {
 	try {
 		return Capacitor.isNativePlatform();
@@ -14255,6 +14256,7 @@ function isNativeApp() {
 	}
 }
 function getApiBaseUrl() {
+	if (isNativeApp()) return DEFAULT_PUBLIC_API_BASE_URL;
 	return "";
 }
 function hasCloudServerConfigured() {
@@ -14268,7 +14270,6 @@ function resolveApiUrl(path) {
 	return normalizedPath;
 }
 async function apiFetchJson(path, init) {
-	if (isNativeApp() && !getApiBaseUrl()) throw new Error("سرویس آنلاین ابری روی این نسخه فعال نشده است. همین حالا می‌توانید از ۲ صدای آفلاین داخل برنامه (امیر و ژیرو) بدون نیاز به اینترنت استفاده کنید.");
 	const url = resolveApiUrl(path);
 	let res;
 	try {
@@ -14276,7 +14277,10 @@ async function apiFetchJson(path, init) {
 	} catch {
 		throw new Error("ارتباط با سرویس آنلاین برقرار نشد. اتصال اینترنت را بررسی کنید یا از حالت آفلاین (امیر و ژیرو) استفاده نمایید.");
 	}
-	if (!(res.headers.get("content-type") ?? "").toLowerCase().includes("application/json")) throw new Error("پاسخ معتبری از سرویس آنلاین دریافت نشد. می‌توانید از حالت آفلاین برنامه استفاده کنید.");
+	if (!(res.headers.get("content-type") ?? "").toLowerCase().includes("application/json")) {
+		if (res.status === 404) throw new Error("سرویس آنلاین هنوز منتشر نشده است. فعلاً می‌توانید از ۲ صدای آفلاین داخل برنامه (امیر و ژیرو) بدون نیاز به اینترنت استفاده کنید.");
+		throw new Error("پاسخ معتبری از سرویس آنلاین دریافت نشد. می‌توانید از حالت آفلاین برنامه استفاده کنید.");
+	}
 	let data;
 	try {
 		data = await res.json();
@@ -14452,7 +14456,20 @@ var CustomVoiceModal = ({ isOpen, onClose, onSaveVoice }) => {
 			setErrorMsg("حجم فایل صوتی نباید بیشتر از ۸ مگابایت باشد.");
 			return;
 		}
-		const mime = (file.type || "audio/mp3").split(";")[0];
+		const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+		const mime = (file.type || {
+			wav: "audio/wav",
+			mp3: "audio/mpeg",
+			m4a: "audio/mp4",
+			mp4: "audio/mp4",
+			ogg: "audio/ogg",
+			opus: "audio/opus",
+			webm: "audio/webm",
+			aac: "audio/aac",
+			flac: "audio/flac",
+			"3gp": "audio/3gpp",
+			amr: "audio/amr"
+		}[ext] || "audio/mpeg").split(";")[0];
 		setSampleBlob(file);
 		setSampleMime(mime);
 		setSampleLabel(file.name);
@@ -14470,6 +14487,7 @@ var CustomVoiceModal = ({ isOpen, onClose, onSaveVoice }) => {
 			const data = await apiFetchJson("/api/voice-profile", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
+				signal: AbortSignal.timeout(6e4),
 				body: JSON.stringify({
 					audioBase64,
 					mimeType: sampleMime,
@@ -15141,70 +15159,6 @@ var BILLING_TIER_LIST = [
 	BILLING_TIERS.dialogue,
 	BILLING_TIERS.custom
 ];
-var TOKEN_PACKAGES = [
-	{
-		id: "avanegar_single_1000",
-		tier: "single",
-		titleFa: "بسته ۱۰ دقیقه‌ای تک‌گوینده",
-		tokens: 1e3,
-		minutes: 10,
-		priceTomans: 3e4
-	},
-	{
-		id: "avanegar_single_3000",
-		tier: "single",
-		titleFa: "بسته ۳۰ دقیقه‌ای تک‌گوینده",
-		tokens: 3e3,
-		minutes: 30,
-		priceTomans: 9e4,
-		popular: true
-	},
-	{
-		id: "avanegar_single_6000",
-		tier: "single",
-		titleFa: "بسته ۶۰ دقیقه‌ای تک‌گوینده",
-		tokens: 6e3,
-		minutes: 60,
-		priceTomans: 18e4
-	},
-	{
-		id: "avanegar_dialogue_1000",
-		tier: "dialogue",
-		titleFa: "بسته ۱۰ دقیقه‌ای دو گوینده",
-		tokens: 1e3,
-		minutes: 10,
-		priceTomans: 5e4
-	},
-	{
-		id: "avanegar_dialogue_3000",
-		tier: "dialogue",
-		titleFa: "بسته ۳۰ دقیقه‌ای دو گوینده",
-		tokens: 3e3,
-		minutes: 30,
-		priceTomans: 15e4,
-		popular: true
-	},
-	{
-		id: "avanegar_custom_1000",
-		tier: "custom",
-		titleFa: "بسته ۱۰ دقیقه‌ای صدای اختصاصی",
-		tokens: 1e3,
-		minutes: 10,
-		priceTomans: 8e4
-	},
-	{
-		id: "avanegar_custom_3000",
-		tier: "custom",
-		titleFa: "بسته ۳۰ دقیقه‌ای صدای اختصاصی",
-		tokens: 3e3,
-		minutes: 30,
-		priceTomans: 24e4,
-		popular: true
-	}
-];
-function getPackageById(productId) {
-	return TOKEN_PACKAGES.find((pkg) => pkg.id === productId);
-}
 function resolveBillingTier(params) {
 	if (params.isCustomVoiceA || params.mode === "dialogue" && params.isCustomVoiceB) return "custom";
 	return params.mode === "dialogue" ? "dialogue" : "single";
@@ -15215,15 +15169,6 @@ function calculateTokensForSeconds(durationSec) {
 }
 function calculateTomanCost(tokens, tier) {
 	return Math.round(tokens * BILLING_TIERS[tier].pricePerTokenTomans);
-}
-function formatMinutesFromTokens(tokens) {
-	const mins = tokens / 100;
-	if (mins >= 10) return `${Math.round(mins).toLocaleString("fa-IR")} دقیقه`;
-	if (mins >= 1) return `${mins.toLocaleString("fa-IR", { maximumFractionDigits: 1 })} دقیقه`;
-	return `${Math.round(mins * 60).toLocaleString("fa-IR")} ثانیه`;
-}
-function formatTomans(amount) {
-	return `${amount.toLocaleString("fa-IR")} تومان`;
 }
 var WALLET_STORAGE_KEY = "avanegar_wallet_v1";
 var DEFAULT_WALLET_STATE = {
@@ -15288,8 +15233,7 @@ function saveWalletState(state) {
 		window.localStorage.setItem(WALLET_STORAGE_KEY, JSON.stringify(state));
 	} catch {}
 }
-// src/native/bazaarBilling.ts
-var NativeBazaarBilling = registerPlugin("BazaarBilling");
+registerPlugin("BazaarBilling");
 function getBazaarBillingSource() {
 	if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android" && Capacitor.isPluginAvailable("BazaarBilling")) return "capacitor";
 	if (typeof window !== "undefined" && typeof window.AndroidBilling?.purchase === "function") return "webview";
@@ -15297,54 +15241,6 @@ function getBazaarBillingSource() {
 }
 function isAndroidBazaarBillingAvailable() {
 	return getBazaarBillingSource() !== "none";
-}
-async function startBazaarPurchase(productId, payload) {
-	const source = getBazaarBillingSource();
-	if (source === "capacitor") {
-		const result = await NativeBazaarBilling.purchaseProduct({
-			productId,
-			payload
-		});
-		if (!result?.purchaseToken) throw new Error("پرداخت در کافه بازار لغو یا ناتمام ماند.");
-		return result;
-	}
-	if (source === "webview" && window.AndroidBilling?.purchase) {
-		const raw = await window.AndroidBilling.purchase(productId);
-		const token = typeof raw === "string" ? raw : raw?.purchaseToken ?? "";
-		if (!token) throw new Error("پرداخت در کافه بازار لغو یا ناتمام ماند.");
-		return {
-			purchaseToken: token,
-			productId
-		};
-	}
-	throw new Error("پرداخت مستقیم تنها داخل نسخه اندروید منتشرشده در کافه بازار اجرا می‌شود.");
-}
-/**
-* Consume a verified consumable purchase in Cafe Bazaar so the user can buy
-* the same SKU again later. Always call this ONLY after server-side
-* verification succeeds.
-*/
-async function consumeBazaarPurchase(purchaseToken) {
-	const source = getBazaarBillingSource();
-	if (!purchaseToken.trim()) return false;
-	if (source === "capacitor") {
-		const res = await NativeBazaarBilling.consumeProduct({ purchaseToken });
-		return Boolean(res?.consumed);
-	}
-	if (source === "webview" && typeof window.AndroidBilling?.consume === "function") {
-		await window.AndroidBilling.consume(purchaseToken);
-		return true;
-	}
-	return false;
-}
-/**
-* Query unconsumed purchases from Poolakey to recover interrupted transactions
-* where payment succeeded in Bazaar but verification/consumption did not finish.
-*/
-async function getPendingBazaarPurchases() {
-	if (getBazaarBillingSource() !== "capacitor") return [];
-	const res = await NativeBazaarBilling.getPurchasedProducts();
-	return Array.isArray(res?.purchases) ? res.purchases : [];
 }
 // src/components/BillingView.tsx
 var BillingView = ({ wallet, onVerifiedPurchase }) => {
@@ -15361,456 +15257,49 @@ var BillingView = ({ wallet, onVerifiedPurchase }) => {
 	const [restoreMessage, setRestoreMessage] = import_react.useState(null);
 	const [checkoutError, setCheckoutError] = import_react.useState(null);
 	const [checkoutSuccess, setCheckoutSuccess] = import_react.useState(null);
-	const bridgeSource = getBazaarBillingSource();
-	const hasNativeBilling = isAndroidBazaarBillingAvailable();
-	import_react.useEffect(() => {
-		let active = true;
-		apiFetchJson("/api/bazaar/status").then((data) => {
-			if (!active) return;
-			setBazaarStatus({
-				loaded: true,
-				configured: Boolean(data?.configured),
-				packageName: typeof data?.packageName === "string" ? data.packageName : null
-			});
-		}).catch(() => {
-			if (!active) return;
-			setBazaarStatus({
-				loaded: true,
-				configured: false,
-				packageName: null
-			});
-		});
-		return () => {
-			active = false;
-		};
-	}, []);
-	const verifyWithServer = async (pkg, token, consumeAfterVerify = false) => {
-		setCheckoutError(null);
-		setCheckoutSuccess(null);
-		setIsVerifying(true);
-		try {
-			const data = await apiFetchJson("/api/bazaar/verify", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({
-					productId: pkg.id,
-					purchaseToken: token.trim()
-				})
-			});
-			if (!data?.verified) throw new Error(data?.error || "تأیید خرید توسط کافه بازار انجام نشد.");
-			onVerifiedPurchase({
-				packageId: data.packageId,
-				titleFa: data.titleFa,
-				tier: data.tier,
-				tokens: data.tokens,
-				priceTomans: data.priceTomans,
-				reference: data.reference
-			});
-			if (consumeAfterVerify) try {
-				await consumeBazaarPurchase(token.trim());
-			} catch {}
-			setCheckoutSuccess(`خرید با موفقیت تأیید شد و ${Number(data.tokens).toLocaleString("fa-IR")} توکن به کیف پول شما اضافه گردید.`);
-			setPurchaseTokenInput("");
-			return true;
-		} catch (err) {
-			setCheckoutError(err instanceof Error ? err.message : "خطا در بررسی رسید خرید کافه بازار.");
-			return false;
-		} finally {
-			setIsVerifying(false);
-		}
-	};
-	const handleStartPurchase = async (pkg) => {
-		setCheckoutPkg(pkg);
-		setCheckoutError(null);
-		setCheckoutSuccess(null);
-		setPurchaseTokenInput("");
-		if (hasNativeBilling) try {
-			setIsVerifying(true);
-			const purchase = await startBazaarPurchase(pkg.id);
-			await verifyWithServer(pkg, purchase.purchaseToken, true);
-		} catch (err) {
-			setIsVerifying(false);
-			setCheckoutError(err instanceof Error ? err.message : "در ارتباط با برنامه کافه بازار خطایی رخ داد.");
-		}
-	};
-	const handleRestorePendingPurchases = async () => {
-		if (bridgeSource !== "capacitor") return;
-		setRestoreMessage(null);
-		setIsRestoring(true);
-		try {
-			const pending = await getPendingBazaarPurchases();
-			if (pending.length === 0) {
-				setRestoreMessage("خرید تکمیل‌نشده‌ای در کافه بازار وجود ندارد.");
-				return;
-			}
-			let recoveredCount = 0;
-			for (const item of pending) {
-				const pkg = getPackageById(item.productId);
-				if (!pkg || !item.purchaseToken) continue;
-				if (await verifyWithServer(pkg, item.purchaseToken, true)) recoveredCount += 1;
-			}
-			setRestoreMessage(recoveredCount > 0 ? `${recoveredCount.toLocaleString("fa-IR")} خرید تکمیل‌نشده تأیید و به کیف پول اضافه شد.` : "هیچ خرید قابل بازیابی تازه‌ای تأیید نشد.");
-		} catch (err) {
-			setRestoreMessage(err instanceof Error ? err.message : "بررسی خریدهای قبلی کافه بازار ناموفق بود.");
-		} finally {
-			setIsRestoring(false);
-		}
-	};
-	const tierPackages = TOKEN_PACKAGES.filter((p) => p.tier === selectedTier);
-	return /* @__PURE__ */ import_jsx_runtime.jsxs("section", {
-		"aria-label": "تعرفه و خرید توکن",
+	getBazaarBillingSource();
+	isAndroidBazaarBillingAvailable();
+	import_react.useEffect(() => {}, []);
+	return /* @__PURE__ */ import_jsx_runtime.jsx("section", {
+		"aria-label": "نسخه رایگان",
 		className: "space-y-6",
-		children: [
-			/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-				className: "bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-6",
-				children: [
-					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-						className: "flex flex-col lg:flex-row lg:items-end justify-between gap-4",
-						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [/* @__PURE__ */ import_jsx_runtime.jsx("h1", {
-							className: "text-xl font-bold text-zinc-900 dark:text-zinc-100",
-							children: "کیف پول و خرید توکن نریشن"
-						}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
-							className: "text-sm text-zinc-600 dark:text-zinc-400 mt-1.5 max-w-2xl leading-7",
-							children: "مبنای محاسبه در همه حالت‌ها هر ۱۰ دقیقه فایل صوتی برابر با ۱٬۰۰۰ توکن است. پرداخت بسته‌ها از طریق درگاه پرداخت درون‌برنامه‌ای کافه بازار انجام و روی سرور اعتبارسنجی می‌شود."
-						})] }), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-							className: "flex flex-col sm:flex-row sm:items-center gap-3 shrink-0",
-							children: [bridgeSource === "capacitor" && /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
-								type: "button",
-								onClick: handleRestorePendingPurchases,
-								disabled: isRestoring,
-								className: "inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60",
-								children: [/* @__PURE__ */ import_jsx_runtime.jsx(RefreshCw, { className: `w-3.5 h-3.5 shrink-0 ${isRestoring ? "animate-spin" : ""}` }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "بازیابی خریدهای تکمیل‌نشده" })]
-							}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400",
-								children: [/* @__PURE__ */ import_jsx_runtime.jsx(ShieldCheck, { className: `w-4 h-4 shrink-0 ${bazaarStatus.configured ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}` }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: !bazaarStatus.loaded ? "در حال بررسی وضعیت درگاه کافه بازار..." : bazaarStatus.configured ? bridgeSource === "capacitor" ? "کتابخانه اندروید کافه بازار و سرور آماده هستند" : "درگاه کافه بازار آماده تأیید خرید است" : "درگاه کافه بازار منتظر تنظیم کلیدهای فروشنده روی سرور" })]
-							})]
-						})]
-					}),
-					restoreMessage && /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-						className: "mt-4 px-3.5 py-2.5 rounded-lg bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-700 dark:text-zinc-200",
-						children: restoreMessage
-					}),
-					/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-						className: "mt-6 grid grid-cols-1 md:grid-cols-3 gap-4",
-						children: BILLING_TIER_LIST.map((tier) => {
-							const balance = wallet.balances[tier.id];
-							const isSelected = selectedTier === tier.id;
-							return /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
-								type: "button",
-								onClick: () => setSelectedTier(tier.id),
-								className: `text-right p-4 rounded-xl border transition-colors cursor-pointer ${isSelected ? "border-blue-700 dark:border-blue-500 bg-blue-50/50 dark:bg-blue-950/30" : "border-zinc-200 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-950/40 hover:border-zinc-300 dark:hover:border-zinc-700"}`,
-								children: [
-									/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-										className: "flex items-center justify-between gap-2",
-										children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-											className: "text-xs font-semibold text-zinc-900 dark:text-zinc-100",
-											children: tier.shortNameFa
-										}), /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
-											className: "text-xs text-zinc-500 dark:text-zinc-400 tabular-nums",
-											children: [formatTomans(tier.pricePer10MinTomans), " / ۱۰ دقیقه"]
-										})]
-									}),
-									/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-										className: "mt-3 flex items-baseline gap-2 tabular-nums",
-										children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-											className: "text-2xl font-bold text-zinc-950 dark:text-white",
-											children: balance.toLocaleString("fa-IR")
-										}), /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
-											className: "text-xs text-zinc-500 dark:text-zinc-400",
-											children: [
-												"توکن باقی‌مانده (",
-												formatMinutesFromTokens(balance),
-												")"
-											]
-										})]
-									}),
-									/* @__PURE__ */ import_jsx_runtime.jsx("p", {
-										className: "mt-2 text-xs text-zinc-600 dark:text-zinc-400 leading-5",
-										children: tier.descriptionFa
-									})
-								]
-							}, tier.id);
-						})
-					})
-				]
-			}),
-			/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-				className: "bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-6 space-y-5",
+		children: /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+			className: "bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-6 space-y-5",
+			children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+				className: "flex flex-col sm:flex-row sm:items-center justify-between gap-4",
 				children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-					className: "flex flex-col sm:flex-row sm:items-center justify-between gap-3",
-					children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [/* @__PURE__ */ import_jsx_runtime.jsxs("h2", {
-						className: "text-base font-bold text-zinc-900 dark:text-zinc-100",
-						children: ["بسته‌های شارژ ", BILLING_TIERS[selectedTier].nameFa]
-					}), /* @__PURE__ */ import_jsx_runtime.jsxs("p", {
-						className: "text-xs text-zinc-500 dark:text-zinc-400 mt-1",
-						children: [
-							"نرخ هر ۱٬۰۰۰ توکن (۱۰ دقیقه فایل صوتی):",
-							" ",
-							/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-								className: "font-semibold text-zinc-800 dark:text-zinc-200 tabular-nums",
-								children: formatTomans(BILLING_TIERS[selectedTier].pricePer10MinTomans)
-							})
-						]
-					})] }), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-						role: "tablist",
-						"aria-label": "انتخاب نوع بسته",
-						className: "inline-flex items-center gap-0.5 p-1 bg-zinc-100 dark:bg-zinc-800 rounded-lg self-start sm:self-auto",
-						children: BILLING_TIER_LIST.map((tier) => {
-							const active = selectedTier === tier.id;
-							return /* @__PURE__ */ import_jsx_runtime.jsx("button", {
-								type: "button",
-								role: "tab",
-								"aria-selected": active,
-								onClick: () => setSelectedTier(tier.id),
-								className: `px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${active ? "bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 shadow-xs" : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"}`,
-								children: tier.shortNameFa
-							}, tier.id);
-						})
+					className: "space-y-1.5",
+					children: [/* @__PURE__ */ import_jsx_runtime.jsx("h1", {
+						className: "text-xl font-bold text-zinc-900 dark:text-zinc-100",
+						children: "نسخه رایگان آوانگار فعال است"
+					}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+						className: "text-sm text-zinc-600 dark:text-zinc-400 max-w-2xl leading-7",
+						children: "در این نسخه سیستم پرداخت و محدودیت توکن غیرفعال شده است. می‌توانید از تمامی صداها و امکانات برنامه به‌صورت رایگان و نامحدود استفاده کنید."
 					})]
-				}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-					className: "grid grid-cols-1 md:grid-cols-3 gap-4",
-					children: tierPackages.map((pkg) => /* @__PURE__ */ import_jsx_runtime.jsxs("article", {
-						className: `flex flex-col justify-between p-5 rounded-xl border transition-colors ${pkg.popular ? "border-blue-700 dark:border-blue-500 bg-blue-50/40 dark:bg-blue-950/20" : "border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900"}`,
-						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [
-							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "flex items-center justify-between gap-2",
-								children: [/* @__PURE__ */ import_jsx_runtime.jsx("h3", {
-									className: "text-sm font-bold text-zinc-900 dark:text-zinc-100",
-									children: pkg.titleFa
-								}), pkg.popular && /* @__PURE__ */ import_jsx_runtime.jsx("span", {
-									className: "text-xs font-semibold text-blue-700 dark:text-blue-400",
-									children: "پیشنهادی"
-								})]
-							}),
-							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "mt-4 flex items-baseline gap-1.5 tabular-nums",
-								children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-									className: "text-2xl font-bold text-zinc-950 dark:text-white",
-									children: pkg.priceTomans.toLocaleString("fa-IR")
-								}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
-									className: "text-xs text-zinc-500 dark:text-zinc-400",
-									children: "تومان"
-								})]
-							}),
-							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "mt-2 flex flex-wrap items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-400 tabular-nums",
-								children: [
-									/* @__PURE__ */ import_jsx_runtime.jsxs("span", { children: [pkg.tokens.toLocaleString("fa-IR"), " توکن"] }),
-									/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-										"aria-hidden": "true",
-										children: "·"
-									}),
-									/* @__PURE__ */ import_jsx_runtime.jsxs("span", { children: [pkg.minutes.toLocaleString("fa-IR"), " دقیقه خروجی صوتی"] })
-								]
-							}),
-							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								dir: "ltr",
-								className: "mt-3 text-[11px] font-mono text-zinc-400 dark:text-zinc-500 text-right truncate",
-								children: ["SKU: ", pkg.id]
-							})
-						] }), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
-							type: "button",
-							onClick: () => handleStartPurchase(pkg),
-							className: "mt-5 w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap cursor-pointer",
-							children: [/* @__PURE__ */ import_jsx_runtime.jsx(CreditCard, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "پرداخت از کافه بازار" })]
-						})]
-					}, pkg.id))
+				}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+					className: "inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 text-xs font-semibold text-emerald-800 dark:text-emerald-300 shrink-0 self-start",
+					children: [/* @__PURE__ */ import_jsx_runtime.jsx(Check, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "رایگان و بدون نیاز به پرداخت" })]
 				})]
-			}),
-			/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-				className: "bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl overflow-hidden",
-				children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-					className: "px-6 py-4 border-b border-zinc-200 dark:border-zinc-800",
-					children: /* @__PURE__ */ import_jsx_runtime.jsx("h2", {
-						className: "text-sm font-bold text-zinc-900 dark:text-zinc-100",
-						children: "گردش توکن و تراکنش‌ها"
-					})
-				}), wallet.transactions.length === 0 ? /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-					className: "p-8 text-center text-sm text-zinc-500 dark:text-zinc-400",
-					children: "هنوز تراکنشی ثبت نشده است."
-				}) : /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-					className: "divide-y divide-zinc-100 dark:divide-zinc-800 max-h-[360px] overflow-y-auto",
-					children: wallet.transactions.map((tx) => {
-						const isCredit = tx.tokensDelta >= 0;
-						return /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-							className: "flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-6 py-3.5 text-xs",
-							children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "min-w-0",
-								children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-									className: "font-medium text-zinc-900 dark:text-zinc-100",
-									children: tx.descriptionFa
-								}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-									className: "flex flex-wrap items-center gap-2 text-zinc-500 dark:text-zinc-400 mt-0.5",
-									children: [
-										/* @__PURE__ */ import_jsx_runtime.jsx("span", { children: BILLING_TIERS[tx.tier].shortNameFa }),
-										/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-											"aria-hidden": "true",
-											children: "·"
-										}),
-										/* @__PURE__ */ import_jsx_runtime.jsx("span", { children: formatPersianDate(tx.createdAt) }),
-										tx.reference && /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-											"aria-hidden": "true",
-											children: "·"
-										}), /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
-											dir: "ltr",
-											className: "font-mono",
-											children: ["#", tx.reference]
-										})] })
-									]
-								})]
-							}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "flex items-center gap-4 shrink-0 tabular-nums",
-								children: [tx.amountTomans > 0 && /* @__PURE__ */ import_jsx_runtime.jsx("span", {
-									className: "text-zinc-500 dark:text-zinc-400",
-									children: formatTomans(tx.amountTomans)
-								}), /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
-									dir: "ltr",
-									className: `font-mono font-semibold ${isCredit ? "text-emerald-700 dark:text-emerald-400" : "text-zinc-700 dark:text-zinc-300"}`,
-									children: [
-										isCredit ? "+" : "",
-										tx.tokensDelta.toLocaleString("en-US"),
-										" توکن"
-									]
-								})]
-							})]
-						}, tx.id);
-					})
-				})]
-			}),
-			checkoutPkg && /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-				role: "dialog",
-				"aria-modal": "true",
-				"aria-labelledby": "bazaar-checkout-title",
-				className: "fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4",
-				onClick: (e) => {
-					if (e.target === e.currentTarget && !isVerifying) setCheckoutPkg(null);
-				},
-				children: /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-					className: "w-full max-w-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-xl overflow-hidden",
+			}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+				className: "grid grid-cols-1 md:grid-cols-3 gap-4 pt-2",
+				children: BILLING_TIER_LIST.map((tier) => /* @__PURE__ */ import_jsx_runtime.jsxs("article", {
+					className: "p-4 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-950/40 space-y-2",
 					children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-						className: "flex items-center justify-between gap-4 px-5 py-4 border-b border-zinc-200 dark:border-zinc-800",
-						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [/* @__PURE__ */ import_jsx_runtime.jsx("h2", {
-							id: "bazaar-checkout-title",
-							className: "text-base font-bold text-zinc-900 dark:text-zinc-100",
-							children: "پرداخت درون‌برنامه‌ای کافه بازار"
-						}), /* @__PURE__ */ import_jsx_runtime.jsxs("p", {
-							className: "text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 tabular-nums",
-							children: [
-								checkoutPkg.titleFa,
-								" · ",
-								formatTomans(checkoutPkg.priceTomans)
-							]
-						})] }), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
-							type: "button",
-							onClick: () => setCheckoutPkg(null),
-							"aria-label": "بستن",
-							className: "p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer",
-							children: /* @__PURE__ */ import_jsx_runtime.jsx(X, { className: "w-4 h-4" })
+						className: "flex items-center justify-between gap-2",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+							className: "text-sm font-bold text-zinc-900 dark:text-zinc-100",
+							children: tier.shortNameFa
+						}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+							className: "text-xs font-semibold text-emerald-700 dark:text-emerald-400",
+							children: "رایگان"
 						})]
-					}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-						className: "p-5 space-y-4",
-						children: [
-							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "p-4 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-xs space-y-2",
-								children: [
-									/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-										className: "flex items-center justify-between",
-										children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-											className: "text-zinc-500 dark:text-zinc-400",
-											children: "بسته انتخابی"
-										}), /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
-											className: "font-semibold text-zinc-900 dark:text-zinc-100",
-											children: [
-												checkoutPkg.tokens.toLocaleString("fa-IR"),
-												" توکن (",
-												checkoutPkg.minutes.toLocaleString("fa-IR"),
-												" دقیقه)"
-											]
-										})]
-									}),
-									/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-										className: "flex items-center justify-between",
-										children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-											className: "text-zinc-500 dark:text-zinc-400",
-											children: "مبلغ قابل پرداخت"
-										}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
-											className: "font-bold text-zinc-900 dark:text-zinc-100 tabular-nums",
-											children: formatTomans(checkoutPkg.priceTomans)
-										})]
-									}),
-									/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-										className: "flex items-center justify-between",
-										children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-											className: "text-zinc-500 dark:text-zinc-400",
-											children: "شناسه محصول در کافه بازار"
-										}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
-											dir: "ltr",
-											className: "font-mono text-zinc-700 dark:text-zinc-300",
-											children: checkoutPkg.id
-										})]
-									})
-								]
-							}),
-							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "flex items-start gap-2.5 p-3.5 rounded-lg bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-600 dark:text-zinc-300 leading-6",
-								children: [/* @__PURE__ */ import_jsx_runtime.jsx(Smartphone, { className: "w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0 mt-1" }), /* @__PURE__ */ import_jsx_runtime.jsx("div", { children: "پرداخت مستقیم با اپلیکیشن کافه بازار فقط داخل نسخه اندروید منتشرشده در کافه بازار (متصل به کتابخانه Poolakey) اجرا می‌شود. اگر در حال تست API هستید، رسید خرید (`Purchase Token`) را پایین وارد کنید تا از طریق سرور اعتبارسنجی شود." })]
-							}),
-							!bazaarStatus.configured && /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-								className: "p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-200 leading-6",
-								children: "کلیدهای اتصال فروشنده کافه بازار (`BAZAAR_PACKAGE_NAME`، `BAZAAR_CLIENT_ID`، `BAZAAR_CLIENT_SECRET`، `BAZAAR_REFRESH_TOKEN`) هنوز در تنظیمات Secrets سرور وارد نشده‌اند. تا پیش از تنظیم این مقادیر، تأیید پرداخت واقعی انجام نمی‌شود."
-							}),
-							/* @__PURE__ */ import_jsx_runtime.jsxs("form", {
-								onSubmit: (e) => {
-									e.preventDefault();
-									if (!purchaseTokenInput.trim()) return;
-									verifyWithServer(checkoutPkg, purchaseTokenInput);
-								},
-								className: "space-y-3",
-								children: [
-									/* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [/* @__PURE__ */ import_jsx_runtime.jsx("label", {
-										htmlFor: "bazaar-purchase-token",
-										className: "block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5",
-										children: "اعتبارسنجی رسید خرید کافه بازار (Purchase Token)"
-									}), /* @__PURE__ */ import_jsx_runtime.jsx("input", {
-										id: "bazaar-purchase-token",
-										dir: "ltr",
-										type: "text",
-										value: purchaseTokenInput,
-										onChange: (e) => setPurchaseTokenInput(e.target.value),
-										placeholder: "e.g. aBcDeFg123456...",
-										className: "w-full px-3 py-2 text-xs font-mono text-zinc-900 dark:text-zinc-100 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-lg focus:outline-none focus:border-blue-700 dark:focus:border-blue-500"
-									})] }),
-									checkoutError && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-										role: "alert",
-										className: "px-3.5 py-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/70 flex items-start gap-2 text-xs text-red-800 dark:text-red-200 leading-6",
-										children: [/* @__PURE__ */ import_jsx_runtime.jsx(CircleAlert, { className: "w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: checkoutError })]
-									}),
-									checkoutSuccess && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-										role: "status",
-										className: "px-3.5 py-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 flex items-start gap-2 text-xs text-emerald-800 dark:text-emerald-200 leading-6",
-										children: [/* @__PURE__ */ import_jsx_runtime.jsx(Check, { className: "w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: checkoutSuccess })]
-									}),
-									/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-										className: "flex items-center justify-end gap-2 pt-2",
-										children: [/* @__PURE__ */ import_jsx_runtime.jsx("button", {
-											type: "button",
-											onClick: () => setCheckoutPkg(null),
-											className: "px-4 py-2 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors cursor-pointer",
-											children: "بستن"
-										}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
-											type: "submit",
-											disabled: isVerifying || !purchaseTokenInput.trim(),
-											className: "inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-700 disabled:bg-zinc-300 dark:disabled:bg-zinc-700 disabled:text-zinc-500 dark:disabled:text-zinc-400 rounded-lg transition-colors cursor-pointer",
-											children: [isVerifying && /* @__PURE__ */ import_jsx_runtime.jsx(LoaderCircle, { className: "w-3.5 h-3.5 animate-spin" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "استعلام و شارژ توکن" })]
-										})]
-									})
-								]
-							})
-						]
+					}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+						className: "text-xs text-zinc-600 dark:text-zinc-400 leading-6",
+						children: tier.descriptionFa
 					})]
-				})
-			})
-		]
+				}, tier.id))
+			})]
+		})
 	});
 };
 // src/App.tsx
@@ -15932,6 +15421,7 @@ function App() {
 			return updated;
 		});
 		setSelectedVoiceId(newVoice.id);
+		if (hasCloudServerConfigured()) setStudioEngineMode("online");
 		if (newVoice.recommendedPace) setPace(newVoice.recommendedPace);
 		setErrorMsg(null);
 	}, []);
@@ -16106,18 +15596,11 @@ function App() {
 			}
 			return;
 		}
-		const targetTier = resolveBillingTier({
+		resolveBillingTier({
 			mode,
 			isCustomVoiceA: Boolean(voiceA.isCustom),
 			isCustomVoiceB: Boolean(voiceB.isCustom)
 		});
-		const estimatedNeed = calculateTokensForSeconds(estimateReadingSeconds(mode === "single" ? scriptText : dialogueTurns.map((t) => t.text).join(" ")));
-		const availableBalance = wallet.balances[targetTier];
-		if (availableBalance <= 0 || availableBalance < estimatedNeed) {
-			setErrorMsg(`موجودی توکن ${BILLING_TIERS[targetTier].shortNameFa} شما کافی نیست (موجودی: ${availableBalance.toLocaleString("fa-IR")} توکن، برآورد مصرف: ${estimatedNeed.toLocaleString("fa-IR")} توکن). لطفاً از بخش تعرفه و خرید توکن اعتبار خود را شارژ کنید.`);
-			setActiveTab("billing");
-			return;
-		}
 		setIsGenerating(true);
 		try {
 			const payload = mode === "single" ? {
@@ -16179,29 +15662,6 @@ function App() {
 			setCurrentRecord(newRecord);
 			setArchiveRecords((prev) => [newRecord, ...prev]);
 			await saveArchiveRecord(newRecord);
-			const actualSeconds = durationSec > 0 ? durationSec : estimateReadingSeconds(fullText);
-			const tokensUsed = calculateTokensForSeconds(actualSeconds);
-			if (tokensUsed > 0) setWallet((prev) => {
-				const nextBalance = Math.max(0, prev.balances[targetTier] - tokensUsed);
-				const actualDeducted = prev.balances[targetTier] - nextBalance;
-				const nextState = {
-					balances: {
-						...prev.balances,
-						[targetTier]: nextBalance
-					},
-					transactions: [{
-						id: `tx-use-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-						createdAt: Date.now(),
-						type: "usage",
-						tier: targetTier,
-						tokensDelta: -actualDeducted,
-						amountTomans: calculateTomanCost(actualDeducted, targetTier),
-						descriptionFa: `تولید نریشن ${BILLING_TIERS[targetTier].shortNameFa} (${Math.max(1, Math.round(actualSeconds)).toLocaleString("fa-IR")} ثانیه)`
-					}, ...prev.transactions].slice(0, 100)
-				};
-				saveWalletState(nextState);
-				return nextState;
-			});
 		} catch (err) {
 			setErrorMsg(err instanceof Error ? err.message : "در اتصال به سرویس تولید صدا خطایی رخ داد.");
 		} finally {
@@ -16314,8 +15774,8 @@ function App() {
 		mode
 	]);
 	const estimatedTokens = import_react.useMemo(() => calculateTokensForSeconds(estimatedSec), [estimatedSec]);
-	const estimatedTomanCost = import_react.useMemo(() => calculateTomanCost(estimatedTokens, currentBillingTier), [currentBillingTier, estimatedTokens]);
-	const currentTierBalance = wallet.balances[currentBillingTier];
+	import_react.useMemo(() => calculateTomanCost(estimatedTokens, currentBillingTier), [currentBillingTier, estimatedTokens]);
+	wallet.balances[currentBillingTier];
 	const handleVerifiedPurchase = import_react.useCallback((params) => {
 		setWallet((prev) => {
 			const nextState = {
@@ -16432,7 +15892,7 @@ function App() {
 								},
 								{
 									id: "billing",
-									label: "تعرفه و توکن"
+									label: "نسخه رایگان"
 								}
 							].map((item) => {
 								const isActive = activeTab === item.id;
@@ -16801,39 +16261,9 @@ function App() {
 													}),
 													/* @__PURE__ */ import_jsx_runtime.jsxs("span", { children: ["سرعت ", activePaceLabel] })
 												]
-											}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-												className: "flex flex-wrap items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums",
-												children: [
-													/* @__PURE__ */ import_jsx_runtime.jsxs("span", { children: [
-														"تعرفه ",
-														BILLING_TIERS[currentBillingTier].shortNameFa,
-														":"
-													] }),
-													/* @__PURE__ */ import_jsx_runtime.jsxs("span", {
-														className: "text-zinc-700 dark:text-zinc-300 font-medium",
-														children: [
-															"برآورد ~",
-															estimatedTokens.toLocaleString("fa-IR"),
-															" توکن (",
-															formatTomans(estimatedTomanCost),
-															")"
-														]
-													}),
-													/* @__PURE__ */ import_jsx_runtime.jsx("span", {
-														"aria-hidden": "true",
-														children: "·"
-													}),
-													/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
-														type: "button",
-														onClick: () => setActiveTab("billing"),
-														className: `hover:underline cursor-pointer ${currentTierBalance <= 0 ? "text-red-600 dark:text-red-400 font-semibold" : "text-blue-700 dark:text-blue-400"}`,
-														children: [
-															"موجودی: ",
-															currentTierBalance.toLocaleString("fa-IR"),
-															" توکن"
-														]
-													})
-												]
+											}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+												className: "text-[11px] text-emerald-700 dark:text-emerald-400",
+												children: "نسخه رایگان · بدون محدودیت و بدون مصرف توکن"
 											})] })
 										}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 											className: "flex flex-wrap items-center gap-2.5 shrink-0",

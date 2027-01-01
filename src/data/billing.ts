@@ -42,6 +42,9 @@ export interface WalletState {
   transactions: WalletTransaction[];
 }
 
+// Toggle to disable payment/token limits for free releases while keeping Cafe Bazaar code intact
+export const IS_FREE_EDITION = true;
+
 export const TOKENS_PER_TEN_MINUTES = 1000;
 
 export const BILLING_TIERS: Record<BillingTierId, BillingTierInfo> = {

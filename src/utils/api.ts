@@ -1,5 +1,10 @@
 import { Capacitor } from "@capacitor/core";
 
+// Default published cloud API endpoint used by native Android APK builds when
+// VITE_API_BASE_URL is not overridden at build time.
+const DEFAULT_PUBLIC_API_BASE_URL =
+  "https://ais-pre-72lt2zsmnv32dm7qozywgg-559301554188.europe-west2.run.app";
+
 export function isNativeApp(): boolean {
   try {
     return Capacitor.isNativePlatform();
@@ -10,14 +15,18 @@ export function isNativeApp(): boolean {
 
 export function getApiBaseUrl(): string {
   const envUrl = (import.meta.env.VITE_API_BASE_URL ?? "").trim();
-  if (!envUrl) return "";
-  try {
-    const parsed = new URL(envUrl);
-    if (parsed.protocol === "https:") {
-      return envUrl.replace(/\/+$/, "");
+  if (envUrl) {
+    try {
+      const parsed = new URL(envUrl);
+      if (parsed.protocol === "https:") {
+        return envUrl.replace(/\/+$/, "");
+      }
+    } catch {
+      // Fall back to default public URL on native
     }
-  } catch {
-    // Ignore invalid URL
+  }
+  if (isNativeApp()) {
+    return DEFAULT_PUBLIC_API_BASE_URL;
   }
   return "";
 }
@@ -40,12 +49,6 @@ export async function apiFetchJson<T = unknown>(
   path: string,
   init?: RequestInit
 ): Promise<T> {
-  if (isNativeApp() && !getApiBaseUrl()) {
-    throw new Error(
-      "سرویس آنلاین ابری روی این نسخه فعال نشده است. همین حالا می‌توانید از ۲ صدای آفلاین داخل برنامه (امیر و ژیرو) بدون نیاز به اینترنت استفاده کنید."
-    );
-  }
-
   const url = resolveApiUrl(path);
   let res: Response;
 
@@ -59,6 +62,11 @@ export async function apiFetchJson<T = unknown>(
 
   const contentType = res.headers.get("content-type") ?? "";
   if (!contentType.toLowerCase().includes("application/json")) {
+    if (res.status === 404) {
+      throw new Error(
+        "سرویس آنلاین هنوز منتشر نشده است. فعلاً می‌توانید از ۲ صدای آفلاین داخل برنامه (امیر و ژیرو) بدون نیاز به اینترنت استفاده کنید."
+      );
+    }
     throw new Error(
       "پاسخ معتبری از سرویس آنلاین دریافت نشد. می‌توانید از حالت آفلاین برنامه استفاده کنید."
     );

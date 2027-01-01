@@ -267,7 +267,21 @@ export const CustomVoiceModal: React.FC<CustomVoiceModalProps> = ({
       return;
     }
 
-    const mime = (file.type || "audio/mp3").split(";")[0];
+    const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+    const extMimeMap: Record<string, string> = {
+      wav: "audio/wav",
+      mp3: "audio/mpeg",
+      m4a: "audio/mp4",
+      mp4: "audio/mp4",
+      ogg: "audio/ogg",
+      opus: "audio/opus",
+      webm: "audio/webm",
+      aac: "audio/aac",
+      flac: "audio/flac",
+      "3gp": "audio/3gpp",
+      amr: "audio/amr",
+    };
+    const mime = (file.type || extMimeMap[ext] || "audio/mpeg").split(";")[0];
     setSampleBlob(file);
     setSampleMime(mime);
     setSampleLabel(file.name);
@@ -286,6 +300,7 @@ export const CustomVoiceModal: React.FC<CustomVoiceModalProps> = ({
       const data = await apiFetchJson<AnalysisResult>("/api/voice-profile", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(60_000),
         body: JSON.stringify({
           audioBase64,
           mimeType: sampleMime,

@@ -60,16 +60,21 @@ const ALLOWED_AUDIO_MIMES = new Set([
   "audio/mp3",
   "audio/mpeg",
   "audio/ogg",
+  "audio/opus",
   "audio/mp4",
   "audio/m4a",
   "audio/aac",
   "audio/flac",
+  "audio/3gpp",
+  "audio/amr",
 ]);
 
 function normalizeAudioMime(mime: unknown): string {
   if (typeof mime !== "string") return "audio/webm";
   const base = mime.split(";")[0].trim().toLowerCase();
-  if (base === "audio/x-m4a") return "audio/mp4";
+  if (base === "audio/x-m4a" || base === "audio/m4a") return "audio/mp4";
+  if (base === "audio/x-wav" || base === "audio/wave") return "audio/wav";
+  if (base === "audio/x-mp3" || base === "audio/mp3") return "audio/mpeg";
   if (ALLOWED_AUDIO_MIMES.has(base)) return base;
   return "audio/webm";
 }
@@ -189,6 +194,18 @@ function mapGeminiError(err: unknown): { status: number; messageFa: string } {
       status: 400,
       messageFa:
         "متن یا تنظیمات ارسال‌شده توسط سرویس صوتی پذیرفته نشد. لطفاً متن را بررسی کرده و دوباره امتحان کنید.",
+    };
+  }
+
+  if (
+    rawMessage.includes("TimeoutError") ||
+    rawMessage.includes("AbortError") ||
+    rawMessage.includes("aborted due to timeout")
+  ) {
+    return {
+      status: 504,
+      messageFa:
+        "پاسخ سرویس تحلیل صدا بیش از حد طول کشید. لطفاً یک فایل کوتاه‌تر (۵ تا ۱۵ ثانیه) امتحان کنید.",
     };
   }
 
@@ -431,69 +448,74 @@ async function startServer() {
       }
 
       const interaction = await withRetry(() =>
-        ai.interactions.create({
-          model: "gemini-helium",
-          system_instruction:
-            "You are a professional voice director and acoustic profiler. Listen closely to the provided voice sample and describe its vocal identity so a text-to-speech engine can design a closely matching custom voice persona. Do NOT transcribe the user's private content unnecessarily—focus on voice characteristics: perceived gender, approximate age register, pitch depth, resonance/timbre (warm, crisp, husky, airy, baritone, bright, calm), speaking cadence/pace, breathiness, articulation clarity, emotional energy, and Persian/regional accent feel if audible.",
-          input: [
-            {
-              type: "audio",
-              mime_type: mimeType,
-              data: audioBase64,
-            },
-            {
-              type: "text",
-              text: "Analyze this speaker's voice characteristics and return a JSON voice design profile matching the schema. Pick the single closest base voice from: Kore (warm/balanced female), Zephyr (bright/energetic female), Puck (warm/conversational young male), Charon (deep/calm baritone male), Fenrir (bold/strong crisp male). Write timbreFa, bestForFa, and summaryFa in natural, concise Persian (Farsi). Write personaPrompt in vivid English suitable as a TTS voice design style prompt (include pitch, timbre, warmth, cadence, articulation, and subtle accent cues, without referencing specific people).",
-            },
-          ],
-          response_format: {
-            type: "text",
-            mime_type: "application/json",
-            schema: {
-              type: "object",
-              properties: {
-                gender: {
-                  type: "string",
-                  enum: ["female", "male"],
-                },
-                geminiVoice: {
-                  type: "string",
-                  enum: ["Kore", "Zephyr", "Puck", "Charon", "Fenrir"],
-                },
-                timbreFa: {
-                  type: "string",
-                  description: "2-4 word Persian timbre label, e.g. گرم و آرام",
-                },
-                bestForFa: {
-                  type: "string",
-                  description: "Short Persian best use-case description",
-                },
-                recommendedPace: {
-                  type: "string",
-                  enum: ["slow", "normal", "fast"],
-                },
-                summaryFa: {
-                  type: "string",
-                  description: "1-2 concise Persian sentences summarizing the speaker's vocal character",
-                },
-                personaPrompt: {
-                  type: "string",
-                  description: "Detailed English Voice Design description of this speaker's voice characteristics",
-                },
+        ai.interactions.create(
+          {
+            model: "gemini-3.5-flash-lite",
+            system_instruction:
+              "You are a professional voice director and acoustic profiler. Listen closely to the provided voice sample and describe its vocal identity so a text-to-speech engine can design a closely matching custom voice persona. Focus on voice characteristics: perceived gender, approximate age register, pitch depth, resonance/timbre (warm, crisp, husky, airy, baritone, bright, calm), speaking cadence/pace, breathiness, articulation clarity, emotional energy, and Persian/regional accent feel if audible. If the audio is silent or has no clear human speech, still return valid JSON noting that no clear speech was heard in summaryFa.",
+            input: [
+              {
+                type: "audio",
+                mime_type: mimeType,
+                data: audioBase64,
               },
-              required: [
-                "gender",
-                "geminiVoice",
-                "timbreFa",
-                "bestForFa",
-                "recommendedPace",
-                "summaryFa",
-                "personaPrompt",
-              ],
+              {
+                type: "text",
+                text: "Analyze this speaker's voice characteristics and return a JSON voice design profile matching the schema. Pick the single closest base voice from: Kore (warm/balanced female), Zephyr (bright/energetic female), Puck (warm/conversational young male), Charon (deep/calm baritone male), Fenrir (bold/strong crisp male). Write timbreFa, bestForFa, and summaryFa in natural, concise Persian (Farsi). Write personaPrompt in vivid English suitable as a TTS voice design style prompt (include pitch, timbre, warmth, cadence, articulation, and subtle accent cues, without referencing specific people).",
+              },
+            ],
+            response_format: {
+              type: "text",
+              mime_type: "application/json",
+              schema: {
+                type: "object",
+                properties: {
+                  gender: {
+                    type: "string",
+                    enum: ["female", "male"],
+                  },
+                  geminiVoice: {
+                    type: "string",
+                    enum: ["Kore", "Zephyr", "Puck", "Charon", "Fenrir"],
+                  },
+                  timbreFa: {
+                    type: "string",
+                    description: "2-4 word Persian timbre label, e.g. گرم و آرام",
+                  },
+                  bestForFa: {
+                    type: "string",
+                    description: "Short Persian best use-case description",
+                  },
+                  recommendedPace: {
+                    type: "string",
+                    enum: ["slow", "normal", "fast"],
+                  },
+                  summaryFa: {
+                    type: "string",
+                    description:
+                      "1-2 concise Persian sentences summarizing the speaker's vocal character",
+                  },
+                  personaPrompt: {
+                    type: "string",
+                    description:
+                      "Detailed English Voice Design description of this speaker's voice characteristics",
+                  },
+                },
+                required: [
+                  "gender",
+                  "geminiVoice",
+                  "timbreFa",
+                  "bestForFa",
+                  "recommendedPace",
+                  "summaryFa",
+                  "personaPrompt",
+                ],
+              },
             },
+            store: false,
           },
-          store: false,
-        })
+          { signal: AbortSignal.timeout(45_000) }
+        )
       );
 
       const rawJson = interaction.output_text?.trim();

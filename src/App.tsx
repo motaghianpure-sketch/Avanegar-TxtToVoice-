@@ -55,6 +55,7 @@ import { OfflineIndicator } from "./components/OfflineIndicator.tsx";
 import { BillingView } from "./components/BillingView.tsx";
 import {
   BILLING_TIERS,
+  IS_FREE_EDITION,
   calculateTokensForSeconds,
   calculateTomanCost,
   formatTomans,
@@ -279,6 +280,9 @@ export default function App() {
       return updated;
     });
     setSelectedVoiceId(newVoice.id);
+    if (hasCloudServerConfigured()) {
+      setStudioEngineMode("online");
+    }
     if (newVoice.recommendedPace) {
       setPace(newVoice.recommendedPace);
     }
@@ -508,30 +512,32 @@ export default function App() {
       return;
     }
 
-    // Token balance check (based on estimated reading duration)
+    // Token balance check (skipped in free edition)
     const targetTier = resolveBillingTier({
       mode,
       isCustomVoiceA: Boolean(voiceA.isCustom),
       isCustomVoiceB: Boolean(voiceB.isCustom),
     });
-    const estimatedNeed = calculateTokensForSeconds(
-      estimateReadingSeconds(
-        mode === "single"
-          ? scriptText
-          : dialogueTurns.map((t) => t.text).join(" ")
-      )
-    );
-    const availableBalance = wallet.balances[targetTier];
-    if (availableBalance <= 0 || availableBalance < estimatedNeed) {
-      setErrorMsg(
-        `موجودی توکن ${BILLING_TIERS[targetTier].shortNameFa} شما کافی نیست (موجودی: ${availableBalance.toLocaleString(
-          "fa-IR"
-        )} توکن، برآورد مصرف: ${estimatedNeed.toLocaleString(
-          "fa-IR"
-        )} توکن). لطفاً از بخش تعرفه و خرید توکن اعتبار خود را شارژ کنید.`
+    if (!IS_FREE_EDITION) {
+      const estimatedNeed = calculateTokensForSeconds(
+        estimateReadingSeconds(
+          mode === "single"
+            ? scriptText
+            : dialogueTurns.map((t) => t.text).join(" ")
+        )
       );
-      setActiveTab("billing");
-      return;
+      const availableBalance = wallet.balances[targetTier];
+      if (availableBalance <= 0 || availableBalance < estimatedNeed) {
+        setErrorMsg(
+          `موجودی توکن ${BILLING_TIERS[targetTier].shortNameFa} شما کافی نیست (موجودی: ${availableBalance.toLocaleString(
+            "fa-IR"
+          )} توکن، برآورد مصرف: ${estimatedNeed.toLocaleString(
+            "fa-IR"
+          )} توکن). لطفاً از بخش تعرفه و خرید توکن اعتبار خود را شارژ کنید.`
+        );
+        setActiveTab("billing");
+        return;
+      }
     }
 
     setIsGenerating(true);
@@ -627,37 +633,39 @@ export default function App() {
       setArchiveRecords((prev) => [newRecord, ...prev]);
       await saveArchiveRecord(newRecord);
 
-      // Deduct actual consumed tokens based on decoded audio duration (10 min = 1,000 tokens)
-      const actualSeconds =
-        durationSec > 0
-          ? durationSec
-          : estimateReadingSeconds(fullText);
-      const tokensUsed = calculateTokensForSeconds(actualSeconds);
-      if (tokensUsed > 0) {
-        setWallet((prev) => {
-          const nextBalance = Math.max(0, prev.balances[targetTier] - tokensUsed);
-          const actualDeducted = prev.balances[targetTier] - nextBalance;
-          const nextState: WalletState = {
-            balances: {
-              ...prev.balances,
-              [targetTier]: nextBalance,
-            },
-            transactions: [
-              {
-                id: `tx-use-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                createdAt: Date.now(),
-                type: "usage" as const,
-                tier: targetTier,
-                tokensDelta: -actualDeducted,
-                amountTomans: calculateTomanCost(actualDeducted, targetTier),
-                descriptionFa: `تولید نریشن ${BILLING_TIERS[targetTier].shortNameFa} (${Math.max(1, Math.round(actualSeconds)).toLocaleString("fa-IR")} ثانیه)`,
+      // Deduct actual consumed tokens based on decoded audio duration (skipped in free edition)
+      if (!IS_FREE_EDITION) {
+        const actualSeconds =
+          durationSec > 0
+            ? durationSec
+            : estimateReadingSeconds(fullText);
+        const tokensUsed = calculateTokensForSeconds(actualSeconds);
+        if (tokensUsed > 0) {
+          setWallet((prev) => {
+            const nextBalance = Math.max(0, prev.balances[targetTier] - tokensUsed);
+            const actualDeducted = prev.balances[targetTier] - nextBalance;
+            const nextState: WalletState = {
+              balances: {
+                ...prev.balances,
+                [targetTier]: nextBalance,
               },
-              ...prev.transactions,
-            ].slice(0, 100),
-          };
-          saveWalletState(nextState);
-          return nextState;
-        });
+              transactions: [
+                {
+                  id: `tx-use-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  createdAt: Date.now(),
+                  type: "usage" as const,
+                  tier: targetTier,
+                  tokensDelta: -actualDeducted,
+                  amountTomans: calculateTomanCost(actualDeducted, targetTier),
+                  descriptionFa: `تولید نریشن ${BILLING_TIERS[targetTier].shortNameFa} (${Math.max(1, Math.round(actualSeconds)).toLocaleString("fa-IR")} ثانیه)`,
+                },
+                ...prev.transactions,
+              ].slice(0, 100),
+            };
+            saveWalletState(nextState);
+            return nextState;
+          });
+        }
       }
     } catch (err) {
       setErrorMsg(
@@ -963,7 +971,7 @@ export default function App() {
                     ? `آرشیو (${archiveRecords.length.toLocaleString("fa-IR")})`
                     : "آرشیو",
               },
-              { id: "billing", label: "تعرفه و توکن" },
+              { id: "billing", label: IS_FREE_EDITION ? "نسخه رایگان" : "تعرفه و توکن" },
             ].map((item) => {
               const isActive = activeTab === item.id;
               return (
@@ -1460,26 +1468,32 @@ export default function App() {
                             <span>سرعت {activePaceLabel}</span>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
-                            <span>
-                              تعرفه {BILLING_TIERS[currentBillingTier].shortNameFa}:
-                            </span>
-                            <span className="text-zinc-700 dark:text-zinc-300 font-medium">
-                              برآورد ~{estimatedTokens.toLocaleString("fa-IR")} توکن ({formatTomans(estimatedTomanCost)})
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            <button
-                              type="button"
-                              onClick={() => setActiveTab("billing")}
-                              className={`hover:underline cursor-pointer ${
-                                currentTierBalance <= 0
-                                  ? "text-red-600 dark:text-red-400 font-semibold"
-                                  : "text-blue-700 dark:text-blue-400"
-                              }`}
-                            >
-                              موجودی: {currentTierBalance.toLocaleString("fa-IR")} توکن
-                            </button>
-                          </div>
+                          {IS_FREE_EDITION ? (
+                            <div className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                              نسخه رایگان · بدون محدودیت و بدون مصرف توکن
+                            </div>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                              <span>
+                                تعرفه {BILLING_TIERS[currentBillingTier].shortNameFa}:
+                              </span>
+                              <span className="text-zinc-700 dark:text-zinc-300 font-medium">
+                                برآورد ~{estimatedTokens.toLocaleString("fa-IR")} توکن ({formatTomans(estimatedTomanCost)})
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab("billing")}
+                                className={`hover:underline cursor-pointer ${
+                                  currentTierBalance <= 0
+                                    ? "text-red-600 dark:text-red-400 font-semibold"
+                                    : "text-blue-700 dark:text-blue-400"
+                                }`}
+                              >
+                                موجودی: {currentTierBalance.toLocaleString("fa-IR")} توکن
+                              </button>
+                            </div>
+                          )}
                         </>
                       )}
                     </div>
