@@ -1,0 +1,52 @@
+# راهنمای ساخت APK / AAB و انتشار «آوانگار» در کافه بازار
+
+کتابخانه اندروید **Capacitor 8** و کتابخانه رسمی پرداخت درون‌برنامه‌ای کافه بازار (**Poolakey 2.2.0**) به پروژه اضافه شده‌اند.
+
+## ساختار اضافه‌شده
+- `capacitor.config.ts`: پیکربندی پروژه اندروید (`ir.avanegar.studio`)
+- `src/native/bazaarBilling.ts`: پل ارتباطی تایپ‌شده بین وب و کتابخانه اندروید کافه بازار (`purchaseProduct`, `consumeProduct`, `getPurchasedProducts`)
+- `android/app/src/main/java/ir/avanegar/studio/BazaarBillingPlugin.kt`: پلاگین بومی Kotlin متصل به **Poolakey 2.2.0**
+- `android/app/src/main/java/ir/avanegar/studio/MainActivity.java`: ثبت پلاگین پیش از `super.onCreate`
+- `android/app/build.gradle`: وابستگی Poolakey و خواندن ایمن `BAZAAR_RSA_PUBLIC_KEY` از `local.properties`
+- `android/app/src/main/AndroidManifest.xml`: مجوز ضبط صدا (`RECORD_AUDIO`)، اعلان `<queries>` برای `com.farsitel.bazaar` (اندروید ۱۱+) و اجبار HTTPS (`usesCleartextTraffic="false"`)
+
+## مراحل ساخت نسخه نهایی برای کافه بازار
+1. پروژه را به **GitHub** منتقل کرده و روی سیستم خود کلون کنید.
+2. دستورهای زیر را اجرا کنید:
+   ```bash
+   npm install
+   npm run android:sync
+   ```
+3. در پوشه `android/local.properties` (که نباید در Git کامیت شود)، کلید عمومی RSA برنامه را از پیشخوان توسعه‌دهندگان کافه بازار اضافه کنید:
+   ```properties
+   BAZAAR_RSA_PUBLIC_KEY=YOUR_BAZAAR_RSA_PUBLIC_KEY
+   ```
+4. پروژه را با **Android Studio** باز کنید (`npm run android:open`) و پس از همگام‌سازی Gradle، از منوی **Build → Generate Signed Bundle / APK** خروجی امضاشده **APK** یا **AAB** بگیرید.
+5. **مهم درباره سرور API:** چون تولید صدا و تأیید پرداخت روی سرور Express (`/api/*`) انجام می‌شود، در سرور نهایی متغیرهای زیر را تنظیم کنید:
+   - `GEMINI_API_KEY`
+   - `BAZAAR_PACKAGE_NAME=ir.avanegar.studio`
+   - `BAZAAR_CLIENT_ID`
+   - `BAZAAR_CLIENT_SECRET`
+   - `BAZAAR_REFRESH_TOKEN`
+   و برای اینکه نسخه APK مستقیماً با سرور منتشرشده ارتباط بگیرد، می‌توانید در `capacitor.config.ts` آدرس `server.url` را روی دامنه HTTPS سرور خود تنظیم کنید (و در زمان تست محلی از آن بدون این خط استفاده کنید).
+
+## شناسه‌های محصول (SKU) برای ثبت در پیشخوان کافه بازار
+همه محصولات را از نوع **مصرفی (Consumable)** تعریف کنید:
+- `avanegar_single_1000` — ۳۰٬۰۰۰ تومان (۱٬۰۰۰ توکن / ۱۰ دقیقه تک‌گوینده)
+- `avanegar_single_3000` — ۹۰٬۰۰۰ تومان (۳٬۰۰۰ توکن / ۳۰ دقیقه تک‌گوینده)
+- `avanegar_single_6000` — ۱۸۰٬۰۰۰ تومان (۶٬۰۰۰ توکن / ۶۰ دقیقه تک‌گوینده)
+- `avanegar_dialogue_1000` — ۵۰٬۰۰۰ تومان (۱٬۰۰۰ توکن / ۱۰ دقیقه دو گوینده)
+- `avanegar_dialogue_3000` — ۱۵۰٬۰۰۰ تومان (۳٬۰۰۰ توکن / ۳۰ دقیقه دو گوینده)
+- `avanegar_custom_1000` — ۸۰٬۰۰۰ تومان (۱٬۰۰۰ توکن / ۱۰ دقیقه صدای اختصاصی)
+- `avanegar_custom_3000` — ۲۴۰٬۰۰۰ تومان (۳٬۰۰۰ توکن / ۳۰ دقیقه صدای اختصاصی)
+
+## بسته‌های صدای آفلاین (قابل دانلود)
+- پلاگین بومی `android/app/src/main/java/ir/avanegar/studio/OfflineVoicesPlugin.kt` برای دانلود، ذخیره ایمن در حافظه داخلی برنامه، حذف و پخش آفلاین با موتور `TextToSpeech` اندروید به پروژه اضافه و در `MainActivity.java` ثبت شده است.
+- ۴ مدل استاندارد فارسی **Piper** تعریف شده‌اند:
+  - `fa_IR-amir-medium`
+  - `fa_IR-gyro-medium`
+  - `fa_IR-ganji-medium`
+  - `fa_IR-ganji_adabi-medium`
+- برای فعال‌سازی دانلود واقعی، فایل‌های `.onnx` و `.onnx.json` این مدل‌ها را روی سرور یا CDN HTTPS خودتان با ساختار `fa/fa_IR/<name>/medium/` قرار دهید و نشانی پایه آن را در متغیر `VITE_OFFLINE_VOICES_BASE_URL` (یا داخل تنظیمات مخزن در تب **بسته‌های آفلاین**) وارد کنید.
+- برای اجرای مستقیم مدل‌های `.onnx` دانلودشده بدون اینترنت (به‌جای موتور TTS سیستم اندروید)، کتابخانه **Sherpa-ONNX Android AAR** را به `android/app/build.gradle` اضافه کرده و فایل‌های ذخیره‌شده در `filesDir/offline_voices/<packId>/` را به آن پاس دهید.
+

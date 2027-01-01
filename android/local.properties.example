@@ -1,0 +1,6 @@
+# Android SDK path (Android Studio fills this automatically in local.properties)
+sdk.dir=/path/to/Android/Sdk
+
+# Cafe Bazaar In-App Billing RSA Public Key from pishkhan.cafebazaar.ir
+# Copy this key into android/local.properties (never commit local.properties to Git)
+BAZAAR_RSA_PUBLIC_KEY=

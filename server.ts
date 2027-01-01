@@ -1,4 +1,5 @@
 import "dotenv/config";
+import crypto from "crypto";
 import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -13,6 +14,7 @@ import {
   type SpeakingPace,
   type VoiceProfile,
 } from "./src/data/catalog.ts";
+import { getPackageById } from "./src/data/billing.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -655,6 +657,183 @@ async function startServer() {
     }
   });
 
+  // Cafe Bazaar In-App Billing (Pardakht Developer API v2)
+  const BAZAAR_API_ORIGIN = "https://pardakht.cafebazaar.ir";
+  const PURCHASE_TOKEN_PATTERN = /^[A-Za-z0-9._-]{8,256}$/;
+  const redeemedPurchaseHashes = new Set<string>();
+  const MAX_REDEEMED_CACHE = 5000;
+
+  let bazaarAccessTokenCache: { token: string; expiresAt: number } | null = null;
+
+  function getBazaarConfig() {
+    const packageName = (process.env.BAZAAR_PACKAGE_NAME ?? "").trim();
+    const clientId = (process.env.BAZAAR_CLIENT_ID ?? "").trim();
+    const clientSecret = (process.env.BAZAAR_CLIENT_SECRET ?? "").trim();
+    const refreshToken = (process.env.BAZAAR_REFRESH_TOKEN ?? "").trim();
+    const configured = Boolean(
+      packageName && clientId && clientSecret && refreshToken
+    );
+    return { configured, packageName, clientId, clientSecret, refreshToken };
+  }
+
+  async function fetchBazaarAccessToken(config: {
+    clientId: string;
+    clientSecret: string;
+    refreshToken: string;
+  }): Promise<string> {
+    if (
+      bazaarAccessTokenCache &&
+      Date.now() < bazaarAccessTokenCache.expiresAt - 60_000
+    ) {
+      return bazaarAccessTokenCache.token;
+    }
+
+    const params = new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: config.clientId,
+      client_secret: config.clientSecret,
+      refresh_token: config.refreshToken,
+    });
+
+    const tokenRes = await fetch(`${BAZAAR_API_ORIGIN}/devapi/v2/auth/token/`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: params.toString(),
+    });
+
+    if (!tokenRes.ok) {
+      throw new Error(`Cafe Bazaar token refresh failed (${tokenRes.status}).`);
+    }
+
+    const tokenData = (await tokenRes.json()) as {
+      access_token?: string;
+      expires_in?: number;
+    };
+    if (!tokenData.access_token) {
+      throw new Error("Missing access_token from Cafe Bazaar.");
+    }
+
+    const ttlMs = (Number(tokenData.expires_in) || 3600) * 1000;
+    bazaarAccessTokenCache = {
+      token: tokenData.access_token,
+      expiresAt: Date.now() + ttlMs,
+    };
+    return tokenData.access_token;
+  }
+
+  app.get("/api/bazaar/status", (_req, res) => {
+    const config = getBazaarConfig();
+    res.json({
+      configured: config.configured,
+      packageName: config.configured ? config.packageName : null,
+    });
+  });
+
+  app.post("/api/bazaar/verify", async (req, res) => {
+    try {
+      const body = req.body ?? {};
+      const productId =
+        typeof body.productId === "string" ? body.productId.trim() : "";
+      const purchaseToken =
+        typeof body.purchaseToken === "string" ? body.purchaseToken.trim() : "";
+
+      const pkg = getPackageById(productId);
+      if (!pkg) {
+        res.status(400).json({ error: "شناسه بسته خریداری‌شده معتبر نیست." });
+        return;
+      }
+
+      if (!PURCHASE_TOKEN_PATTERN.test(purchaseToken)) {
+        res.status(400).json({
+          error: "کد پیگیری (Purchase Token) کافه بازار قالب معتبری ندارد.",
+        });
+        return;
+      }
+
+      const tokenHash = crypto
+        .createHash("sha256")
+        .update(`${pkg.id}:${purchaseToken}`)
+        .digest("hex");
+
+      if (redeemedPurchaseHashes.has(tokenHash)) {
+        res.status(409).json({
+          error: "این رسید خرید قبلاً بررسی و به کیف پول شما اضافه شده است.",
+        });
+        return;
+      }
+
+      const config = getBazaarConfig();
+      if (!config.configured) {
+        res.status(503).json({
+          error:
+            "درگاه کافه بازار هنوز روی سرور پیکربندی نشده است. برای فعال‌سازی پرداخت واقعی، مقادیر BAZAAR_PACKAGE_NAME و BAZAAR_CLIENT_ID و BAZAAR_CLIENT_SECRET و BAZAAR_REFRESH_TOKEN را در تنظیمات Secrets سرور وارد کنید.",
+        });
+        return;
+      }
+
+      const accessToken = await fetchBazaarAccessToken(config);
+      const validateUrl = `${BAZAAR_API_ORIGIN}/devapi/v2/validate/${encodeURIComponent(
+        config.packageName
+      )}/inapp/${encodeURIComponent(pkg.id)}/purchases/${encodeURIComponent(
+        purchaseToken
+      )}/`;
+
+      const verifyRes = await fetch(validateUrl, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      });
+
+      if (!verifyRes.ok) {
+        res.status(verifyRes.status === 404 ? 404 : 400).json({
+          error:
+            verifyRes.status === 404
+              ? "رسیدی با این شناسه در کافه بازار یافت نشد."
+              : "تأیید خرید توسط کافه بازار انجام نشد.",
+        });
+        return;
+      }
+
+      const verifyData = (await verifyRes.json()) as {
+        purchaseState?: number;
+        consumptionState?: number;
+        developerPayload?: string;
+        purchaseTime?: number;
+      };
+
+      // Cafe Bazaar returns purchaseState === 0 for a completed valid purchase (1 = refunded/canceled)
+      if (verifyData.purchaseState !== 0) {
+        res.status(400).json({
+          error: "این تراکنش در کافه بازار تأیید یا تکمیل نشده است.",
+        });
+        return;
+      }
+
+      if (redeemedPurchaseHashes.size >= MAX_REDEEMED_CACHE) {
+        const oldest = redeemedPurchaseHashes.values().next().value;
+        if (oldest) redeemedPurchaseHashes.delete(oldest);
+      }
+      redeemedPurchaseHashes.add(tokenHash);
+
+      res.json({
+        verified: true,
+        packageId: pkg.id,
+        titleFa: pkg.titleFa,
+        tier: pkg.tier,
+        tokens: pkg.tokens,
+        minutes: pkg.minutes,
+        priceTomans: pkg.priceTomans,
+        reference: tokenHash.slice(0, 12).toUpperCase(),
+      });
+    } catch (err) {
+      console.error("[/api/bazaar/verify] Verification error:", err);
+      res.status(502).json({
+        error: "ارتباط با سرویس تأیید خرید کافه بازار برقرار نشد. دوباره تلاش کنید.",
+      });
+    }
+  });
+
   if (process.env.NODE_ENV === "production") {
     const distPath = path.resolve(__dirname, "dist");
     app.use(express.static(distPath));
@@ -662,8 +841,32 @@ async function startServer() {
       res.sendFile(path.join(distPath, "index.html"));
     });
   } else {
+    process.env.DISABLE_HMR = "true";
     const { createServer: createViteServer } = await import("vite");
+    const disableClientWsPlugin = {
+      name: "disable-vite-client-ws",
+      enforce: "post" as const,
+      transform(code: string, id: string) {
+        if (
+          id.endsWith("/@vite/client") ||
+          id.includes("vite/dist/client/client.mjs")
+        ) {
+          const connectCall = "transport.connect(createHMRHandler(handleMessage));";
+          if (!code.includes(connectCall)) {
+            return null;
+          }
+          return {
+            code: code
+              .replace(connectCall, "/* HMR WebSocket disabled in middleware mode */")
+              .replace("wsTransport.send(data);", "/* HMR send disabled */"),
+            map: null,
+          };
+        }
+        return null;
+      },
+    };
     const vite = await createViteServer({
+      plugins: [disableClientWsPlugin],
       server: {
         middlewareMode: true,
         hmr: false,

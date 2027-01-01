@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">آوانگار</string>
+    <string name="title_activity_main">آوانگار</string>
+    <string name="package_name">ir.avanegar.studio</string>
+    <string name="custom_url_scheme">ir.avanegar.studio</string>
+</resources>

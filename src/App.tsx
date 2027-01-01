@@ -6,9 +6,11 @@ import {
   Moon,
   Plus,
   Scissors,
+  Square,
   Sun,
   Trash2,
   Volume2,
+  WifiOff,
   X,
 } from "lucide-react";
 import {
@@ -50,8 +52,25 @@ import { CustomVoiceModal } from "./components/CustomVoiceModal.tsx";
 import { TextSplitGuide } from "./components/TextSplitGuide.tsx";
 import { PWAInstallButton } from "./components/PWAInstallButton.tsx";
 import { OfflineIndicator } from "./components/OfflineIndicator.tsx";
+import { BillingView } from "./components/BillingView.tsx";
+import {
+  BILLING_TIERS,
+  calculateTokensForSeconds,
+  calculateTomanCost,
+  formatTomans,
+  loadWalletState,
+  resolveBillingTier,
+  saveWalletState,
+  type BillingTierId,
+  type WalletState,
+} from "./data/billing.ts";
+import { useOnlineStatus } from "./hooks/usePWAInstall.ts";
+import {
+  speakOfflineWithDeviceTts,
+  stopOfflineDeviceTts,
+} from "./native/offlineVoices.ts";
 
-type AppTab = "studio" | "voices" | "archive";
+type AppTab = "studio" | "voices" | "archive" | "billing";
 type ThemeMode = "light" | "dark";
 
 interface DialogueTurn {
@@ -131,6 +150,8 @@ export default function App() {
   const [customDirection, setCustomDirection] = useState<string>("");
 
   // Generation & error state
+  const isOnline = useOnlineStatus();
+  const [isOfflineSpeaking, setIsOfflineSpeaking] = useState<boolean>(false);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [currentRecord, setCurrentRecord] = useState<NarrationRecord | null>(
@@ -139,6 +160,9 @@ export default function App() {
 
   // Archive state (IndexedDB)
   const [archiveRecords, setArchiveRecords] = useState<NarrationRecord[]>([]);
+
+  // Wallet & token billing state (persisted locally alongside archive/customVoices)
+  const [wallet, setWallet] = useState<WalletState>(() => loadWalletState());
 
   // Shared preview / archive audio playback management
   const auxAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -401,6 +425,32 @@ export default function App() {
       }
     }
 
+    // Token balance check (based on estimated reading duration)
+    const targetTier = resolveBillingTier({
+      mode,
+      isCustomVoiceA: Boolean(voiceA.isCustom),
+      isCustomVoiceB: Boolean(voiceB.isCustom),
+    });
+    const estimatedNeed = calculateTokensForSeconds(
+      estimateReadingSeconds(
+        mode === "single"
+          ? scriptText
+          : dialogueTurns.map((t) => t.text).join(" ")
+      )
+    );
+    const availableBalance = wallet.balances[targetTier];
+    if (availableBalance <= 0 || availableBalance < estimatedNeed) {
+      setErrorMsg(
+        `موجودی توکن ${BILLING_TIERS[targetTier].shortNameFa} شما کافی نیست (موجودی: ${availableBalance.toLocaleString(
+          "fa-IR"
+        )} توکن، برآورد مصرف: ${estimatedNeed.toLocaleString(
+          "fa-IR"
+        )} توکن). لطفاً از بخش تعرفه و خرید توکن اعتبار خود را شارژ کنید.`
+      );
+      setActiveTab("billing");
+      return;
+    }
+
     setIsGenerating(true);
     try {
       const payload =
@@ -495,6 +545,39 @@ export default function App() {
       setCurrentRecord(newRecord);
       setArchiveRecords((prev) => [newRecord, ...prev]);
       await saveArchiveRecord(newRecord);
+
+      // Deduct actual consumed tokens based on decoded audio duration (10 min = 1,000 tokens)
+      const actualSeconds =
+        durationSec > 0
+          ? durationSec
+          : estimateReadingSeconds(fullText);
+      const tokensUsed = calculateTokensForSeconds(actualSeconds);
+      if (tokensUsed > 0) {
+        setWallet((prev) => {
+          const nextBalance = Math.max(0, prev.balances[targetTier] - tokensUsed);
+          const actualDeducted = prev.balances[targetTier] - nextBalance;
+          const nextState: WalletState = {
+            balances: {
+              ...prev.balances,
+              [targetTier]: nextBalance,
+            },
+            transactions: [
+              {
+                id: `tx-use-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                createdAt: Date.now(),
+                type: "usage" as const,
+                tier: targetTier,
+                tokensDelta: -actualDeducted,
+                amountTomans: calculateTomanCost(actualDeducted, targetTier),
+                descriptionFa: `تولید نریشن ${BILLING_TIERS[targetTier].shortNameFa} (${Math.max(1, Math.round(actualSeconds)).toLocaleString("fa-IR")} ثانیه)`,
+              },
+              ...prev.transactions,
+            ].slice(0, 100),
+          };
+          saveWalletState(nextState);
+          return nextState;
+        });
+      }
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -641,6 +724,61 @@ export default function App() {
     .filter(Boolean).length;
   const estimatedSec = estimateReadingSeconds(combinedTextForMetrics);
 
+  const currentBillingTier = useMemo(
+    () =>
+      resolveBillingTier({
+        mode,
+        isCustomVoiceA: Boolean(activeVoice.isCustom),
+        isCustomVoiceB: Boolean(activeVoiceB.isCustom),
+      }),
+    [activeVoice.isCustom, activeVoiceB.isCustom, mode]
+  );
+  const estimatedTokens = useMemo(
+    () => calculateTokensForSeconds(estimatedSec),
+    [estimatedSec]
+  );
+  const estimatedTomanCost = useMemo(
+    () => calculateTomanCost(estimatedTokens, currentBillingTier),
+    [currentBillingTier, estimatedTokens]
+  );
+  const currentTierBalance = wallet.balances[currentBillingTier];
+
+  const handleVerifiedPurchase = useCallback(
+    (params: {
+      packageId: string;
+      titleFa: string;
+      tier: BillingTierId;
+      tokens: number;
+      priceTomans: number;
+      reference: string;
+    }) => {
+      setWallet((prev) => {
+        const nextState: WalletState = {
+          balances: {
+            ...prev.balances,
+            [params.tier]: prev.balances[params.tier] + params.tokens,
+          },
+          transactions: [
+            {
+              id: `tx-buy-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              createdAt: Date.now(),
+              type: "purchase" as const,
+              tier: params.tier,
+              tokensDelta: params.tokens,
+              amountTomans: params.priceTomans,
+              descriptionFa: `خرید ${params.titleFa} از کافه بازار`,
+              reference: params.reference,
+            },
+            ...prev.transactions,
+          ].slice(0, 100),
+        };
+        saveWalletState(nextState);
+        return nextState;
+      });
+    },
+    []
+  );
+
   const isOverLimit = charCount > HARD_TEXT_LIMIT;
 
   // Live split analysis when text exceeds safe/hard limit or user requests guide
@@ -741,9 +879,10 @@ export default function App() {
                 id: "archive",
                 label:
                   archiveRecords.length > 0
-                    ? `آرشیو تولیدات (${archiveRecords.length.toLocaleString("fa-IR")})`
-                    : "آرشیو تولیدات",
+                    ? `آرشیو (${archiveRecords.length.toLocaleString("fa-IR")})`
+                    : "آرشیو",
               },
+              { id: "billing", label: "تعرفه و توکن" },
             ].map((item) => {
               const isActive = activeTab === item.id;
               return (
@@ -1148,46 +1287,124 @@ export default function App() {
 
                   {/* Primary Action Strip */}
                   <div className="px-6 py-4 border-t border-zinc-100 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
-                      <Volume2
-                        className="w-4 h-4 text-zinc-400 dark:text-zinc-500 shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span className="font-medium text-zinc-900 dark:text-zinc-100">
-                        {mode === "dialogue"
-                          ? `${activeVoice.nameFa} و ${activeVoiceB.nameFa}`
-                          : activeVoice.nameFa}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>لحن {activeTone.nameFa}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>سرعت {activePaceLabel}</span>
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+                        <Volume2
+                          className="w-4 h-4 text-zinc-400 dark:text-zinc-500 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                          {mode === "dialogue"
+                            ? `${activeVoice.nameFa} و ${activeVoiceB.nameFa}`
+                            : activeVoice.nameFa}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>لحن {activeTone.nameFa}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>سرعت {activePaceLabel}</span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                        <span>
+                          تعرفه {BILLING_TIERS[currentBillingTier].shortNameFa}:
+                        </span>
+                        <span className="text-zinc-700 dark:text-zinc-300 font-medium">
+                          برآورد ~{estimatedTokens.toLocaleString("fa-IR")} توکن ({formatTomans(estimatedTomanCost)})
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab("billing")}
+                          className={`hover:underline cursor-pointer ${
+                            currentTierBalance <= 0
+                              ? "text-red-600 dark:text-red-400 font-semibold"
+                              : "text-blue-700 dark:text-blue-400"
+                          }`}
+                        >
+                          موجودی: {currentTierBalance.toLocaleString("fa-IR")} توکن
+                        </button>
+                      </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={handleGenerate}
-                      disabled={isGenerating || charCount === 0}
-                      className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-700 disabled:bg-zinc-300 dark:disabled:bg-zinc-700 disabled:text-zinc-500 dark:disabled:text-zinc-400 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-700 focus-visible:outline-offset-2"
-                    >
-                      {isGenerating ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>در حال تولید صدا...</span>
-                        </>
-                      ) : (
-                        <>
-                          <AudioLines className="w-4 h-4" />
-                          <span>
-                            {isOverLimit
-                              ? "ابتدا متن را تقسیم کنید"
-                              : activeChunkIndex !== null
-                              ? `تولید صوت بخش ${activeChunkIndex.toLocaleString("fa-IR")}`
-                              : "تولید نریشن صوتی"}
-                          </span>
-                        </>
+                    <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                      {!isOnline && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (isOfflineSpeaking) {
+                              await stopOfflineDeviceTts();
+                              setIsOfflineSpeaking(false);
+                              return;
+                            }
+                            const textToRead =
+                              mode === "single"
+                                ? scriptText.trim()
+                                : dialogueTurns
+                                    .map((t) => t.text.trim())
+                                    .filter(Boolean)
+                                    .join(" . ");
+                            if (!textToRead) {
+                              setErrorMsg("لطفاً ابتدا متنی برای خواندن آفلاین وارد کنید.");
+                              return;
+                            }
+                            setErrorMsg(null);
+                            setIsOfflineSpeaking(true);
+                            try {
+                              await speakOfflineWithDeviceTts(
+                                textToRead,
+                                pace === "slow" ? 0.85 : pace === "fast" ? 1.15 : 1.0
+                              );
+                            } catch (err) {
+                              setErrorMsg(
+                                err instanceof Error
+                                  ? err.message
+                                  : "پخش آفلاین با موتور دستگاه امکان‌پذیر نشد."
+                              );
+                            } finally {
+                              setIsOfflineSpeaking(false);
+                            }
+                          }}
+                          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          {isOfflineSpeaking ? (
+                            <>
+                              <Square className="w-3.5 h-3.5 fill-current" />
+                              <span>توقف پخش آفلاین</span>
+                            </>
+                          ) : (
+                            <>
+                              <WifiOff className="w-3.5 h-3.5" />
+                              <span>خواندن آفلاین (موتور دستگاه)</span>
+                            </>
+                          )}
+                        </button>
                       )}
-                    </button>
+
+                      <button
+                        type="button"
+                        onClick={handleGenerate}
+                        disabled={isGenerating || charCount === 0}
+                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-700 disabled:bg-zinc-300 dark:disabled:bg-zinc-700 disabled:text-zinc-500 dark:disabled:text-zinc-400 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-700 focus-visible:outline-offset-2"
+                      >
+                        {isGenerating ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>در حال تولید صدا...</span>
+                          </>
+                        ) : (
+                          <>
+                            <AudioLines className="w-4 h-4" />
+                            <span>
+                              {isOverLimit
+                                ? "ابتدا متن را تقسیم کنید"
+                                : activeChunkIndex !== null
+                                ? `تولید صوت بخش ${activeChunkIndex.toLocaleString("fa-IR")}`
+                                : "تولید نریشن صوتی"}
+                            </span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -1256,6 +1473,13 @@ export default function App() {
             onLoadIntoStudio={handleLoadRecordIntoStudio}
             onDeleteRecord={handleDeleteArchive}
             onGoToStudio={() => setActiveTab("studio")}
+          />
+        )}
+
+        {activeTab === "billing" && (
+          <BillingView
+            wallet={wallet}
+            onVerifiedPurchase={handleVerifiedPurchase}
           />
         )}
       </main>

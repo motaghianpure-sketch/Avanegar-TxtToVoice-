@@ -2,6 +2,8 @@ import React, { useState } from "react";
 import {
   ArrowUpLeft,
   Check,
+  Cloud,
+  HardDriveDownload,
   Loader2,
   Mic,
   Play,
@@ -14,6 +16,7 @@ import {
   type VoiceGender,
   type VoiceProfile,
 } from "../data/catalog.ts";
+import { OfflineVoicesSection } from "./OfflineVoicesSection.tsx";
 
 interface VoiceLibraryViewProps {
   customVoices: VoiceProfile[];
@@ -40,6 +43,8 @@ export const VoiceLibraryView: React.FC<VoiceLibraryViewProps> = ({
   loadingPreviewVoiceId,
   onPreviewVoice,
 }) => {
+  const [libraryTab, setLibraryTab] = useState<"cloud" | "offline">("cloud");
+  const [installedOfflineCount, setInstalledOfflineCount] = useState(0);
   const [genderFilter, setGenderFilter] = useState<"all" | VoiceGender>("all");
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -62,6 +67,55 @@ export const VoiceLibraryView: React.FC<VoiceLibraryViewProps> = ({
 
   return (
     <section aria-label="کتابخانه صداهای فارسی" className="space-y-6">
+      {/* Sub-navigation: Cloud Studio Voices vs Downloadable Offline Packs */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          role="tablist"
+          aria-label="نوع صداهای کتابخانه"
+          className="inline-flex items-center gap-1 p-1 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={libraryTab === "cloud"}
+            onClick={() => setLibraryTab("cloud")}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              libraryTab === "cloud"
+                ? "bg-blue-700 dark:bg-blue-600 text-white"
+                : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
+            }`}
+          >
+            <Cloud className="w-3.5 h-3.5" />
+            <span>صداهای ابری (استودیویی)</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={libraryTab === "offline"}
+            onClick={() => setLibraryTab("offline")}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              libraryTab === "offline"
+                ? "bg-blue-700 dark:bg-blue-600 text-white"
+                : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
+            }`}
+          >
+            <HardDriveDownload className="w-3.5 h-3.5" />
+            <span>
+              بسته‌های آفلاین (قابل دانلود)
+              {installedOfflineCount > 0
+                ? ` · ${installedOfflineCount.toLocaleString("fa-IR")}`
+                : ""}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {libraryTab === "offline" ? (
+        <OfflineVoicesSection
+          onInstalledCountChange={setInstalledOfflineCount}
+        />
+      ) : (
+        <>
       {/* Header & Controls */}
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-6">
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5">
@@ -268,6 +322,8 @@ export const VoiceLibraryView: React.FC<VoiceLibraryViewProps> = ({
             );
           })}
         </div>
+      )}
+        </>
       )}
     </section>
   );

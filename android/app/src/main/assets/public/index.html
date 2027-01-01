@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#F7F7F5" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="آوانگار" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <title>آوانگار — استودیو نریشن فارسی</title>
+    <meta name="description" content="سیستم هوشمند تبدیل متن به گفتار فارسی با قابلیت انتخاب انواع صدا، لحن نریشن، طراحی صدای سفارشی و گفت‌وگوی دو نفره." />
+    <meta property="og:title" content="آوانگار — استودیو نریشن فارسی" />
+    <meta property="og:description" content="سیستم هوشمند تبدیل متن به گفتار فارسی با قابلیت انتخاب انواع صدا، لحن نریشن، طراحی صدای سفارشی و گفت‌وگوی دو نفره." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("avanegar_theme");
+          var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+          var isDark = saved === "dark" || (!saved && prefersDark);
+          if (isDark) {
+            document.documentElement.classList.add("dark");
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Vazirmatn:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script type="module" crossorigin src="/assets/index-BsJuNcV-.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BLU1jWPh.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script></head>
+  <body class="bg-[#F7F7F5] dark:bg-[#0B0D10] text-zinc-900 dark:text-zinc-100 antialiased selection:bg-blue-100 selection:text-blue-900 dark:selection:bg-blue-900/50 dark:selection:text-blue-100">
+    <div id="root"></div>
+  </body>
+</html>
