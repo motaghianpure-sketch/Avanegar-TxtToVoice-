@@ -6,7 +6,6 @@ import {
   Moon,
   Plus,
   Scissors,
-  Server,
   Square,
   Sun,
   Trash2,
@@ -67,16 +66,19 @@ import {
 } from "./data/billing.ts";
 import { useOnlineStatus } from "./hooks/usePWAInstall.ts";
 import {
+  isNativeOfflineVoicesAvailable,
   speakOfflineWithDeviceTts,
   stopOfflineDeviceTts,
+  synthesizeWithBundledVoice,
 } from "./native/offlineVoices.ts";
 import {
-  ApiConfigError,
+  BUNDLED_OFFLINE_VOICES,
+  getOfflineVoiceById,
+} from "./data/offlineVoices.ts";
+import {
   apiFetchJson,
-  getApiBaseUrl,
-  isNativeApp,
+  hasCloudServerConfigured,
 } from "./utils/api.ts";
-import { ServerConfigModal } from "./components/ServerConfigModal.tsx";
 
 type AppTab = "studio" | "voices" | "archive" | "billing";
 type ThemeMode = "light" | "dark";
@@ -159,9 +161,14 @@ export default function App() {
 
   // Generation & error state
   const isOnline = useOnlineStatus();
-  const runningInNativeApk = isNativeApp();
-  const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => getApiBaseUrl());
-  const [isServerModalOpen, setIsServerModalOpen] = useState<boolean>(false);
+  const hasNativeOfflineEngine = isNativeOfflineVoicesAvailable();
+  const cloudConfigured = hasCloudServerConfigured();
+  const [studioEngineMode, setStudioEngineMode] = useState<"online" | "offline">(
+    () => (hasCloudServerConfigured() ? "online" : "offline")
+  );
+  const [selectedOfflineVoiceId, setSelectedOfflineVoiceId] = useState<string>(
+    BUNDLED_OFFLINE_VOICES[0].id
+  );
   const [isOfflineSpeaking, setIsOfflineSpeaking] = useState<boolean>(false);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -343,9 +350,6 @@ export default function App() {
           () => setPreviewingVoiceId(null)
         );
       } catch (err) {
-        if (err instanceof ApiConfigError) {
-          setIsServerModalOpen(true);
-        }
         setErrorMsg(
           err instanceof Error
             ? err.message
@@ -434,6 +438,74 @@ export default function App() {
           ?.scrollIntoView({ behavior: "smooth", block: "center" });
         return;
       }
+    }
+
+    // Offline generation using the 2 bundled Persian voices (Amir / Gyro) inside the APK
+    if (studioEngineMode === "offline" && mode === "single") {
+      const offlineVoice = getOfflineVoiceById(selectedOfflineVoiceId);
+      const speed = pace === "slow" ? 0.88 : pace === "fast" ? 1.15 : 1.0;
+
+      if (!hasNativeOfflineEngine) {
+        // Browser fallback: speak immediately via device/browser TTS
+        setIsOfflineSpeaking(true);
+        try {
+          await speakOfflineWithDeviceTts(scriptText.trim(), speed);
+        } catch (err) {
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : "پخش آفلاین با موتور مرورگر امکان‌پذیر نشد."
+          );
+        } finally {
+          setIsOfflineSpeaking(false);
+        }
+        return;
+      }
+
+      setIsGenerating(true);
+      try {
+        const result = await synthesizeWithBundledVoice({
+          packId: offlineVoice.id,
+          text: scriptText.trim(),
+          speed,
+        });
+        const { durationSec, peaks } = await analyzeAudioWaveform(
+          result.audioBase64,
+          72
+        );
+        const chunkPrefix =
+          activeChunkIndex !== null
+            ? `[بخش ${activeChunkIndex.toLocaleString("fa-IR")}] `
+            : "";
+        const newRecord: NarrationRecord = {
+          id: `nar-off-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          createdAt: Date.now(),
+          mode: "single",
+          textPreview: `${chunkPrefix}${scriptText.trim().slice(0, 170)}`,
+          fullText: scriptText.trim(),
+          voiceId: offlineVoice.id,
+          voiceLabelFa: offlineVoice.nameFa,
+          toneId: "offline",
+          toneLabelFa: "آفلاین داخلی",
+          paceLabelFa: paceLabel,
+          durationSec: durationSec || result.durationSec,
+          mimeType: result.mimeType,
+          audioBase64: result.audioBase64,
+          peaks,
+        };
+        setCurrentRecord(newRecord);
+        setArchiveRecords((prev) => [newRecord, ...prev]);
+        await saveArchiveRecord(newRecord);
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : "تولید فایل صوتی آفلاین ناموفق بود."
+        );
+      } finally {
+        setIsGenerating(false);
+      }
+      return;
     }
 
     // Token balance check (based on estimated reading duration)
@@ -588,9 +660,6 @@ export default function App() {
         });
       }
     } catch (err) {
-      if (err instanceof ApiConfigError) {
-        setIsServerModalOpen(true);
-      }
       setErrorMsg(
         err instanceof Error
           ? err.message
@@ -955,24 +1024,6 @@ export default function App() {
 
       {/* Main Content Viewport */}
       <main className="flex-1 w-full max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
-        {runningInNativeApk && !apiBaseUrl && (
-          <div className="mb-5 px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
-            <div className="flex items-start gap-2.5 leading-6">
-              <Server className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-1" />
-              <span>
-                برای کار کردن تولید صدا، پیش‌نمایش و پرداخت درون نسخه اندروید، آدرس سرور HTTPS منتشرشده برنامه را تنظیم کنید (در غیر این صورت می‌توانید از خواندن آفلاین استفاده کنید).
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setIsServerModalOpen(true)}
-              className="px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              تنظیم آدرس سرور
-            </button>
-          </div>
-        )}
-
         {errorMsg && (
           <div
             role="alert"
@@ -1006,44 +1057,88 @@ export default function App() {
                 </p>
               </div>
 
-              {/* Narration Mode Switch */}
-              <div
-                role="tablist"
-                aria-label="حالت نریشن"
-                className="inline-flex items-center gap-0.5 p-1 bg-zinc-200/70 dark:bg-zinc-800 rounded-lg self-start sm:self-auto"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === "single"}
-                  onClick={() => {
-                    setMode("single");
-                    setErrorMsg(null);
-                  }}
-                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    mode === "single"
-                      ? "bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 shadow-xs"
-                      : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
-                  }`}
+              {/* Mode Switches: Offline/Online + Single/Dialogue */}
+              <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                <div
+                  role="tablist"
+                  aria-label="منبع تولید صدا"
+                  className="inline-flex items-center gap-0.5 p-1 bg-zinc-200/70 dark:bg-zinc-800 rounded-lg"
                 >
-                  نریشن تک‌گوینده
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === "dialogue"}
-                  onClick={() => {
-                    setMode("dialogue");
-                    setErrorMsg(null);
-                  }}
-                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    mode === "dialogue"
-                      ? "bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 shadow-xs"
-                      : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
-                  }`}
-                >
-                  گفت‌وگوی دو نفره
-                </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={studioEngineMode === "offline"}
+                    onClick={() => {
+                      setStudioEngineMode("offline");
+                      setMode("single");
+                      setErrorMsg(null);
+                    }}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      studioEngineMode === "offline"
+                        ? "bg-white dark:bg-zinc-950 text-emerald-700 dark:text-emerald-400 shadow-xs"
+                        : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
+                    }`}
+                  >
+                    آفلاین (۲ صدای داخلی)
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={studioEngineMode === "online"}
+                    onClick={() => {
+                      setStudioEngineMode("online");
+                      setErrorMsg(null);
+                    }}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      studioEngineMode === "online"
+                        ? "bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 shadow-xs"
+                        : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
+                    }`}
+                  >
+                    آنلاین (ابری)
+                  </button>
+                </div>
+
+                {studioEngineMode === "online" && (
+                  <div
+                    role="tablist"
+                    aria-label="حالت نریشن"
+                    className="inline-flex items-center gap-0.5 p-1 bg-zinc-200/70 dark:bg-zinc-800 rounded-lg"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={mode === "single"}
+                      onClick={() => {
+                        setMode("single");
+                        setErrorMsg(null);
+                      }}
+                      className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        mode === "single"
+                          ? "bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 shadow-xs"
+                          : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
+                      }`}
+                    >
+                      نریشن تک‌گوینده
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={mode === "dialogue"}
+                      onClick={() => {
+                        setMode("dialogue");
+                        setErrorMsg(null);
+                      }}
+                      className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        mode === "dialogue"
+                          ? "bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 shadow-xs"
+                          : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
+                      }`}
+                    >
+                      گفت‌وگوی دو نفره
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1318,108 +1413,119 @@ export default function App() {
                   {/* Primary Action Strip */}
                   <div className="px-6 py-4 border-t border-zinc-100 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
-                        <Volume2
-                          className="w-4 h-4 text-zinc-400 dark:text-zinc-500 shrink-0"
-                          aria-hidden="true"
-                        />
-                        <span className="font-medium text-zinc-900 dark:text-zinc-100">
-                          {mode === "dialogue"
-                            ? `${activeVoice.nameFa} و ${activeVoiceB.nameFa}`
-                            : activeVoice.nameFa}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>لحن {activeTone.nameFa}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>سرعت {activePaceLabel}</span>
-                      </div>
+                      {studioEngineMode === "offline" ? (
+                        <>
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300">
+                            <WifiOff className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                            <span>صدای آفلاین:</span>
+                            <div className="inline-flex items-center gap-1">
+                              {BUNDLED_OFFLINE_VOICES.map((pack) => {
+                                const active = selectedOfflineVoiceId === pack.id;
+                                return (
+                                  <button
+                                    key={pack.id}
+                                    type="button"
+                                    onClick={() => setSelectedOfflineVoiceId(pack.id)}
+                                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                                      active
+                                        ? "bg-emerald-700 text-white"
+                                        : "bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700"
+                                    }`}
+                                  >
+                                    {pack.nameFa.replace(" (آفلاین)", "")}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                          <div className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                            بدون نیاز به اینترنت · رایگان و بدون مصرف توکن · سرعت {activePaceLabel}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+                            <Volume2
+                              className="w-4 h-4 text-zinc-400 dark:text-zinc-500 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                              {mode === "dialogue"
+                                ? `${activeVoice.nameFa} و ${activeVoiceB.nameFa}`
+                                : activeVoice.nameFa}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>لحن {activeTone.nameFa}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>سرعت {activePaceLabel}</span>
+                          </div>
 
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
-                        <span>
-                          تعرفه {BILLING_TIERS[currentBillingTier].shortNameFa}:
-                        </span>
-                        <span className="text-zinc-700 dark:text-zinc-300 font-medium">
-                          برآورد ~{estimatedTokens.toLocaleString("fa-IR")} توکن ({formatTomans(estimatedTomanCost)})
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <button
-                          type="button"
-                          onClick={() => setActiveTab("billing")}
-                          className={`hover:underline cursor-pointer ${
-                            currentTierBalance <= 0
-                              ? "text-red-600 dark:text-red-400 font-semibold"
-                              : "text-blue-700 dark:text-blue-400"
-                          }`}
-                        >
-                          موجودی: {currentTierBalance.toLocaleString("fa-IR")} توکن
-                        </button>
-                      </div>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                            <span>
+                              تعرفه {BILLING_TIERS[currentBillingTier].shortNameFa}:
+                            </span>
+                            <span className="text-zinc-700 dark:text-zinc-300 font-medium">
+                              برآورد ~{estimatedTokens.toLocaleString("fa-IR")} توکن ({formatTomans(estimatedTomanCost)})
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab("billing")}
+                              className={`hover:underline cursor-pointer ${
+                                currentTierBalance <= 0
+                                  ? "text-red-600 dark:text-red-400 font-semibold"
+                                  : "text-blue-700 dark:text-blue-400"
+                              }`}
+                            >
+                              موجودی: {currentTierBalance.toLocaleString("fa-IR")} توکن
+                            </button>
+                          </div>
+                        </>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                      {(!isOnline || (runningInNativeApk && !apiBaseUrl)) && (
+                      {studioEngineMode === "online" && (!isOnline || !cloudConfigured) && (
                         <button
                           type="button"
-                          onClick={async () => {
-                            if (isOfflineSpeaking) {
-                              await stopOfflineDeviceTts();
-                              setIsOfflineSpeaking(false);
-                              return;
-                            }
-                            const textToRead =
-                              mode === "single"
-                                ? scriptText.trim()
-                                : dialogueTurns
-                                    .map((t) => t.text.trim())
-                                    .filter(Boolean)
-                                    .join(" . ");
-                            if (!textToRead) {
-                              setErrorMsg("لطفاً ابتدا متنی برای خواندن آفلاین وارد کنید.");
-                              return;
-                            }
+                          onClick={() => {
+                            setStudioEngineMode("offline");
+                            setMode("single");
                             setErrorMsg(null);
-                            setIsOfflineSpeaking(true);
-                            try {
-                              await speakOfflineWithDeviceTts(
-                                textToRead,
-                                pace === "slow" ? 0.85 : pace === "fast" ? 1.15 : 1.0
-                              );
-                            } catch (err) {
-                              setErrorMsg(
-                                err instanceof Error
-                                  ? err.message
-                                  : "پخش آفلاین با موتور دستگاه امکان‌پذیر نشد."
-                              );
-                            } finally {
-                              setIsOfflineSpeaking(false);
-                            }
                           }}
                           className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         >
-                          {isOfflineSpeaking ? (
-                            <>
-                              <Square className="w-3.5 h-3.5 fill-current" />
-                              <span>توقف پخش آفلاین</span>
-                            </>
-                          ) : (
-                            <>
-                              <WifiOff className="w-3.5 h-3.5" />
-                              <span>خواندن آفلاین (موتور دستگاه)</span>
-                            </>
-                          )}
+                          <WifiOff className="w-3.5 h-3.5" />
+                          <span>استفاده از حالت آفلاین</span>
                         </button>
                       )}
 
                       <button
                         type="button"
-                        onClick={handleGenerate}
+                        onClick={
+                          isOfflineSpeaking
+                            ? async () => {
+                                await stopOfflineDeviceTts();
+                                setIsOfflineSpeaking(false);
+                              }
+                            : handleGenerate
+                        }
                         disabled={isGenerating || charCount === 0}
-                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-700 disabled:bg-zinc-300 dark:disabled:bg-zinc-700 disabled:text-zinc-500 dark:disabled:text-zinc-400 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-700 focus-visible:outline-offset-2"
+                        className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 disabled:bg-zinc-300 dark:disabled:bg-zinc-700 disabled:text-zinc-500 dark:disabled:text-zinc-400 ${
+                          studioEngineMode === "offline"
+                            ? "bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-700 focus-visible:outline-emerald-700"
+                            : "bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-700 focus-visible:outline-blue-700"
+                        }`}
                       >
                         {isGenerating ? (
                           <>
                             <Loader2 className="w-4 h-4 animate-spin" />
                             <span>در حال تولید صدا...</span>
+                          </>
+                        ) : isOfflineSpeaking ? (
+                          <>
+                            <Square className="w-4 h-4 fill-current" />
+                            <span>توقف پخش</span>
                           </>
                         ) : (
                           <>
@@ -1427,6 +1533,8 @@ export default function App() {
                             <span>
                               {isOverLimit
                                 ? "ابتدا متن را تقسیم کنید"
+                                : studioEngineMode === "offline"
+                                ? "تولید صدا (آفلاین)"
                                 : activeChunkIndex !== null
                                 ? `تولید صوت بخش ${activeChunkIndex.toLocaleString("fa-IR")}`
                                 : "تولید نریشن صوتی"}
@@ -1483,10 +1591,19 @@ export default function App() {
             onOpenCustomVoiceModal={() => setIsCustomVoiceModalOpen(true)}
             onDeleteCustomVoice={handleDeleteCustomVoice}
             selectedVoiceId={selectedVoiceId}
+            selectedOfflineVoiceId={selectedOfflineVoiceId}
             selectedToneId={selectedToneId}
             onSelectTone={setSelectedToneId}
             onUseVoiceInStudio={(voiceId) => {
               setSelectedVoiceId(voiceId);
+              setStudioEngineMode("online");
+              setActiveTab("studio");
+            }}
+            onUseOfflineVoiceInStudio={(packId) => {
+              setSelectedOfflineVoiceId(packId);
+              setStudioEngineMode("offline");
+              setMode("single");
+              setErrorMsg(null);
               setActiveTab("studio");
             }}
             previewingVoiceId={previewingVoiceId}
@@ -1520,18 +1637,6 @@ export default function App() {
           <span>آوانگار — استودیو تبدیل متن به گفتار و نریشن فارسی</span>
           <div className="flex flex-wrap items-center justify-center gap-3">
             <span>خروجی صوتی WAV 24kHz · ذخیره‌سازی محلی</span>
-            {runningInNativeApk && (
-              <>
-                <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  onClick={() => setIsServerModalOpen(true)}
-                  className="hover:text-zinc-900 dark:hover:text-zinc-100 hover:underline cursor-pointer"
-                >
-                  {apiBaseUrl ? "تغییر آدرس سرور" : "تنظیم آدرس سرور"}
-                </button>
-              </>
-            )}
             <span aria-hidden="true">·</span>
             <PWAInstallButton variant="footer" />
           </div>
@@ -1543,17 +1648,6 @@ export default function App() {
         isOpen={isCustomVoiceModalOpen}
         onClose={() => setIsCustomVoiceModalOpen(false)}
         onSaveVoice={handleSaveCustomVoice}
-      />
-
-      {/* Android API Server Configuration Modal */}
-      <ServerConfigModal
-        isOpen={isServerModalOpen}
-        onClose={() => setIsServerModalOpen(false)}
-        onSaved={(newUrl) => {
-          setApiBaseUrl(newUrl);
-          setErrorMsg(null);
-          setIsServerModalOpen(false);
-        }}
       />
 
       {/* Offline Connectivity Banner */}

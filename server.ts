@@ -884,6 +884,10 @@ async function startServer() {
           return {
             code: code
               .replace(connectCall, "/* HMR WebSocket disabled in middleware mode */")
+              .replace(
+                'else throw new SendBeforeConnectError("send was called before connect");',
+                "else return;"
+              )
               .replace("wsTransport.send(data);", "/* HMR send disabled */"),
             map: null,
           };

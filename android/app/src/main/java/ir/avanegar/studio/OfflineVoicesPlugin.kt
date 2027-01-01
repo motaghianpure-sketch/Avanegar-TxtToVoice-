@@ -1,34 +1,43 @@
 package ir.avanegar.studio
 
+import android.content.res.AssetManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Base64
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
-import org.json.JSONObject
+import com.k2fsa.sherpa.onnx.OfflineTts
+import com.k2fsa.sherpa.onnx.OfflineTtsConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 
 @CapacitorPlugin(name = "OfflineVoices")
-class OfflineVoicesPlugin : Plugin(), TextToSpeech.OnInitListener {
+class OfflineVoicesPlugin : Plugin() {
 
     private val executor = Executors.newSingleThreadExecutor()
-    private val safeIdRegex = Regex("^[a-zA-Z0-9_-]{2,64}$")
-    private val safeFileRegex = Regex("^[a-zA-Z0-9._-]{2,128}$")
+
+    private val allowedPacks = mapOf(
+        "fa_ir_amir_medium" to "امیر (آفلاین)",
+        "fa_ir_gyro_medium" to "ژیرو (آفلاین)"
+    )
+
+    private var activePackId: String? = null
+    private var offlineTts: OfflineTts? = null
 
     @Volatile
-    private var tts: TextToSpeech? = null
+    private var systemTts: TextToSpeech? = null
 
     @Volatile
-    private var ttsReady = false
+    private var systemTtsReady = false
 
     private val packsRootDir: File
         get() {
@@ -37,230 +46,211 @@ class OfflineVoicesPlugin : Plugin(), TextToSpeech.OnInitListener {
             return dir
         }
 
-    private fun resolvePackDir(packId: String): File? {
-        if (!safeIdRegex.matches(packId)) return null
-        val rootCanonical = packsRootDir.canonicalPath
-        val candidate = File(packsRootDir, packId)
-        val candidateCanonical = candidate.canonicalPath
-        if (!candidateCanonical.startsWith(rootCanonical + File.separator)) {
-            return null
-        }
-        return candidate
-    }
-
-    private fun isHttpsUrl(raw: String): Boolean {
+    private fun assetFolderExists(assetPath: String): Boolean {
         return try {
-            val url = URL(raw)
-            url.protocol.equals("https", ignoreCase = true) && !url.host.isNullOrBlank()
+            val items = context.assets.list(assetPath)
+            items != null && items.contains("model.onnx") && items.contains("tokens.txt")
         } catch (_: Exception) {
             false
         }
     }
 
-    private fun downloadToFile(
-        urlString: String,
-        targetFile: File,
-        packId: String,
-        stage: String
-    ): Long {
-        val tempFile = File(targetFile.parentFile, "${targetFile.name}.part")
-        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 15_000
-            readTimeout = 60_000
-            instanceFollowRedirects = true
-        }
-
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IllegalStateException("خطا در دانلود فایل ($code)")
-            }
-
-            // Ensure redirect did not downgrade to cleartext HTTP
-            if (!conn.url.protocol.equals("https", ignoreCase = true)) {
-                throw SecurityException("دانلود تنها از طریق HTTPS مجاز است.")
-            }
-
-            val totalBytes = conn.contentLengthLong.coerceAtLeast(0L)
-            var loaded = 0L
-            var lastPercent = -1
-
-            conn.inputStream.use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        loaded += read
-
-                        val percent = if (totalBytes > 0) {
-                            ((loaded * 100L) / totalBytes).toInt().coerceIn(0, 99)
-                        } else {
-                            0
-                        }
-                        if (percent != lastPercent) {
-                            lastPercent = percent
-                            notifyListeners(
-                                "downloadProgress",
-                                JSObject().apply {
-                                    put("packId", packId)
-                                    put("loadedBytes", loaded)
-                                    put("totalBytes", totalBytes)
-                                    put("percent", percent)
-                                    put("stage", stage)
-                                }
-                            )
-                        }
-                    }
+    private fun copyAssetTree(
+        assetManager: AssetManager,
+        assetPath: String,
+        targetDir: File
+    ) {
+        val children = assetManager.list(assetPath) ?: return
+        if (children.isEmpty()) {
+            targetDir.parentFile?.mkdirs()
+            assetManager.open(assetPath).use { input ->
+                FileOutputStream(targetDir).use { output ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
                     output.flush()
                 }
             }
+            return
+        }
 
-            if (targetFile.exists()) targetFile.delete()
-            if (!tempFile.renameTo(targetFile)) {
-                throw IllegalStateException("ذخیره فایل در حافظه دستگاه ناموفق بود.")
-            }
-
-            notifyListeners(
-                "downloadProgress",
-                JSObject().apply {
-                    put("packId", packId)
-                    put("loadedBytes", loaded)
-                    put("totalBytes", if (totalBytes > 0) totalBytes else loaded)
-                    put("percent", 100)
-                    put("stage", stage)
-                }
-            )
-            return loaded
-        } catch (e: Exception) {
-            if (tempFile.exists()) tempFile.delete()
-            throw e
-        } finally {
-            conn.disconnect()
+        if (!targetDir.exists()) targetDir.mkdirs()
+        for (child in children) {
+            val childAsset = "$assetPath/$child"
+            val childTarget = File(targetDir, child)
+            copyAssetTree(assetManager, childAsset, childTarget)
         }
     }
 
+    private fun ensurePackExtracted(packId: String): File {
+        val destDir = File(packsRootDir, packId)
+        val marker = File(destDir, ".ready")
+        val modelFile = File(destDir, "model.onnx")
+        val tokensFile = File(destDir, "tokens.txt")
+        val dataDir = File(destDir, "espeak-ng-data")
+
+        if (marker.exists() && modelFile.exists() && tokensFile.exists() && dataDir.exists()) {
+            return destDir
+        }
+
+        val assetPath = "offline_voices/$packId"
+        if (!assetFolderExists(assetPath)) {
+            throw IllegalStateException("مدل آفلاین این صدا داخل فایل نصب یافت نشد.")
+        }
+
+        if (destDir.exists()) {
+            destDir.deleteRecursively()
+        }
+        destDir.mkdirs()
+
+        copyAssetTree(context.assets, assetPath, destDir)
+
+        if (!modelFile.exists() || !tokensFile.exists()) {
+            throw IllegalStateException("استخراج فایل‌های مدل آفلاین کامل نشد.")
+        }
+
+        marker.writeText("ok", Charsets.UTF_8)
+        return destDir
+    }
+
+    private fun getOrCreateTts(packId: String): OfflineTts {
+        val current = offlineTts
+        if (current != null && activePackId == packId) {
+            return current
+        }
+
+        try {
+            current?.release()
+        } catch (_: Exception) {
+            // Safe release
+        }
+        offlineTts = null
+        activePackId = null
+
+        val packDir = ensurePackExtracted(packId)
+        val modelPath = File(packDir, "model.onnx").absolutePath
+        val tokensPath = File(packDir, "tokens.txt").absolutePath
+        val dataDirPath = File(packDir, "espeak-ng-data").absolutePath
+
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+
+        val vitsConfig = OfflineTtsVitsModelConfig(
+            model = modelPath,
+            lexicon = "",
+            tokens = tokensPath,
+            dataDir = dataDirPath,
+            noiseScale = 0.667f,
+            noiseScaleW = 0.8f,
+            lengthScale = 1.0f
+        )
+
+        val modelConfig = OfflineTtsModelConfig(
+            vits = vitsConfig,
+            numThreads = threads,
+            debug = false,
+            provider = "cpu"
+        )
+
+        val ttsConfig = OfflineTtsConfig(
+            model = modelConfig,
+            maxNumSentences = 2,
+            silenceScale = 0.25f
+        )
+
+        val instance = OfflineTts(assetManager = null, config = ttsConfig)
+        offlineTts = instance
+        activePackId = packId
+        return instance
+    }
+
     @PluginMethod
-    fun listInstalledPacks(call: PluginCall) {
+    fun listBundledPacks(call: PluginCall) {
         executor.execute {
-            val result = JSArray()
-            val dirs = packsRootDir.listFiles { file -> file.isDirectory } ?: emptyArray()
-            dirs.forEach { dir ->
-                val metaFile = File(dir, "meta.json")
-                if (!metaFile.exists()) return@forEach
-                try {
-                    val meta = JSONObject(metaFile.readText(Charsets.UTF_8))
-                    val modelFileName = meta.optString("modelFileName")
-                    val configFileName = meta.optString("configFileName")
-                    if (!safeFileRegex.matches(modelFileName) || !safeFileRegex.matches(configFileName)) {
-                        return@forEach
-                    }
-                    val modelFile = File(dir, modelFileName)
-                    val configFile = File(dir, configFileName)
-                    if (!modelFile.exists() || !configFile.exists()) return@forEach
-
-                    val item = JSObject().apply {
-                        put("id", meta.optString("id", dir.name))
-                        put("nameFa", meta.optString("nameFa", dir.name))
-                        put("modelFileName", modelFileName)
-                        put("configFileName", configFileName)
-                        put("totalBytes", modelFile.length() + configFile.length())
-                        put("installedAt", meta.optLong("installedAt", dir.lastModified()))
-                    }
-                    result.put(item)
-                } catch (_: Exception) {
-                    // Skip corrupted metadata directories
+            val packs = JSArray()
+            for ((packId, nameFa) in allowedPacks) {
+                val assetReady = assetFolderExists("offline_voices/$packId")
+                val extractedDir = File(packsRootDir, packId)
+                val extractedModel = File(extractedDir, "model.onnx")
+                val totalBytes = if (extractedModel.exists()) {
+                    extractedModel.length()
+                } else {
+                    63L * 1024L * 1024L
                 }
+
+                packs.put(
+                    JSObject().apply {
+                        put("id", packId)
+                        put("nameFa", nameFa)
+                        put("totalBytes", totalBytes)
+                        put("bundled", assetReady)
+                        put("ready", assetReady)
+                    }
+                )
             }
-            call.resolve(JSObject().put("packs", result))
+            call.resolve(JSObject().put("packs", packs))
         }
     }
 
     @PluginMethod
-    fun downloadPack(call: PluginCall) {
+    fun synthesizeOffline(call: PluginCall) {
         val packId = call.getString("packId")?.trim().orEmpty()
-        val nameFa = call.getString("nameFa")?.trim().orEmpty().ifEmpty { packId }
-        val modelUrl = call.getString("modelUrl")?.trim().orEmpty()
-        val configUrl = call.getString("configUrl")?.trim().orEmpty()
-        val modelFileName = call.getString("modelFileName")?.trim().orEmpty()
-        val configFileName = call.getString("configFileName")?.trim().orEmpty()
+        val text = call.getString("text")?.trim().orEmpty()
+        val speed = (call.getDouble("speed") ?: 1.0).toFloat().coerceIn(0.6f, 1.5f)
 
-        val packDir = resolvePackDir(packId)
-        if (packDir == null) {
-            call.reject("شناسه بسته صدا معتبر نیست.")
+        if (!allowedPacks.containsKey(packId)) {
+            call.reject("صدای آفلاین انتخاب‌شده معتبر نیست.")
             return
         }
-        if (!safeFileRegex.matches(modelFileName) || !safeFileRegex.matches(configFileName)) {
-            call.reject("نام فایل‌های مدل معتبر نیست.")
+        if (text.isEmpty()) {
+            call.reject("لطفاً ابتدا متن فارسی را وارد کنید.")
             return
         }
-        if (!isHttpsUrl(modelUrl) || !isHttpsUrl(configUrl)) {
-            call.reject("دانلود بسته صدا فقط از نشانی‌های HTTPS مجاز است.")
+        if (text.length > 4000) {
+            call.reject("متن برای تولید آفلاین بسیار طولانی است. لطفاً متن را تقسیم کنید.")
             return
         }
 
         executor.execute {
+            val tempWav = File(context.cacheDir, "offline_${UUID.randomUUID()}.wav")
             try {
-                if (!packDir.exists()) packDir.mkdirs()
-                val modelFile = File(packDir, modelFileName)
-                val configFile = File(packDir, configFileName)
-
-                val modelBytes = downloadToFile(modelUrl, modelFile, packId, "model")
-                val configBytes = downloadToFile(configUrl, configFile, packId, "config")
-
-                // Validate downloaded JSON config before finalizing
-                JSONObject(configFile.readText(Charsets.UTF_8))
-
-                val installedAt = System.currentTimeMillis()
-                val meta = JSONObject().apply {
-                    put("id", packId)
-                    put("nameFa", nameFa)
-                    put("modelFileName", modelFileName)
-                    put("configFileName", configFileName)
-                    put("totalBytes", modelBytes + configBytes)
-                    put("installedAt", installedAt)
+                val engine = getOrCreateTts(packId)
+                val audio = engine.generate(text = text, sid = 0, speed = speed)
+                if (audio.samples.isEmpty()) {
+                    throw IllegalStateException("خروجی صوتی خالی تولید شد.")
                 }
-                File(packDir, "meta.json").writeText(meta.toString(), Charsets.UTF_8)
+
+                val saved = audio.save(tempWav.absolutePath)
+                if (!saved || !tempWav.exists()) {
+                    throw IllegalStateException("ذخیره فایل صوتی آفلاین ناموفق بود.")
+                }
+
+                val bytes = tempWav.readBytes()
+                val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                val durationSec =
+                    audio.samples.size.toDouble() / audio.sampleRate.coerceAtLeast(1).toDouble()
 
                 call.resolve(
                     JSObject().apply {
-                        put("id", packId)
-                        put("totalBytes", modelBytes + configBytes)
-                        put("installedAt", installedAt)
+                        put("audioBase64", base64)
+                        put("mimeType", "audio/wav")
+                        put("durationSec", durationSec)
                     }
                 )
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 call.reject(
-                    e.localizedMessage ?: "دانلود بسته صدای آفلاین ناموفق بود."
+                    e.localizedMessage
+                        ?: "تولید فایل صوتی آفلاین با خطا مواجه شد."
                 )
+            } finally {
+                if (tempWav.exists()) tempWav.delete()
             }
         }
     }
 
-    @PluginMethod
-    fun deletePack(call: PluginCall) {
-        val packId = call.getString("packId")?.trim().orEmpty()
-        val packDir = resolvePackDir(packId)
-        if (packDir == null) {
-            call.reject("شناسه بسته صدا معتبر نیست.")
-            return
-        }
-
-        executor.execute {
-            val deleted = if (packDir.exists()) packDir.deleteRecursively() else true
-            call.resolve(JSObject().put("deleted", deleted))
-        }
-    }
-
-    override fun onInit(status: Int) {
-        ttsReady = status == TextToSpeech.SUCCESS
-    }
-
-    private fun ensureTts(onReady: (TextToSpeech) -> Unit, onError: (String) -> Unit) {
-        val current = tts
-        if (current != null && ttsReady) {
+    private fun ensureSystemTts(
+        onReady: (TextToSpeech) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val current = systemTts
+        if (current != null && systemTtsReady) {
             onReady(current)
             return
         }
@@ -270,18 +260,18 @@ class OfflineVoicesPlugin : Plugin(), TextToSpeech.OnInitListener {
             return
         }
         act.runOnUiThread {
-            if (tts == null) {
-                tts = TextToSpeech(context.applicationContext) { status ->
-                    ttsReady = status == TextToSpeech.SUCCESS
-                    val engine = tts
-                    if (ttsReady && engine != null) {
+            if (systemTts == null) {
+                systemTts = TextToSpeech(context.applicationContext) { status ->
+                    systemTtsReady = status == TextToSpeech.SUCCESS
+                    val engine = systemTts
+                    if (systemTtsReady && engine != null) {
                         onReady(engine)
                     } else {
                         onError("راه‌اندازی موتور گفتار آفلاین اندروید ناموفق بود.")
                     }
                 }
-            } else if (ttsReady) {
-                onReady(tts!!)
+            } else if (systemTtsReady) {
+                onReady(systemTts!!)
             } else {
                 onError("موتور گفتار آفلاین هنوز آماده نشده است.")
             }
@@ -297,7 +287,7 @@ class OfflineVoicesPlugin : Plugin(), TextToSpeech.OnInitListener {
             return
         }
 
-        ensureTts(
+        ensureSystemTts(
             onReady = { engine ->
                 val faLocale = Locale("fa", "IR")
                 val langStatus = engine.isLanguageAvailable(faLocale)
@@ -341,7 +331,7 @@ class OfflineVoicesPlugin : Plugin(), TextToSpeech.OnInitListener {
     @PluginMethod
     fun stopDeviceTts(call: PluginCall) {
         try {
-            tts?.stop()
+            systemTts?.stop()
         } catch (_: Exception) {
             // Safe cleanup
         }
@@ -350,13 +340,20 @@ class OfflineVoicesPlugin : Plugin(), TextToSpeech.OnInitListener {
 
     override fun handleOnDestroy() {
         try {
-            tts?.stop()
-            tts?.shutdown()
+            offlineTts?.release()
         } catch (_: Exception) {
-            // Ignore shutdown errors
+            // Safe release
         }
-        tts = null
-        ttsReady = false
+        offlineTts = null
+        activePackId = null
+        try {
+            systemTts?.stop()
+            systemTts?.shutdown()
+        } catch (_: Exception) {
+            // Safe shutdown
+        }
+        systemTts = null
+        systemTtsReady = false
         executor.shutdownNow()
         super.handleOnDestroy()
     }

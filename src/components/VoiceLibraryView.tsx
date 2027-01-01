@@ -23,9 +23,11 @@ interface VoiceLibraryViewProps {
   onOpenCustomVoiceModal: () => void;
   onDeleteCustomVoice: (id: string) => void;
   selectedVoiceId: string;
+  selectedOfflineVoiceId: string;
   selectedToneId: string;
   onSelectTone: (toneId: string) => void;
   onUseVoiceInStudio: (voiceId: string) => void;
+  onUseOfflineVoiceInStudio: (packId: string) => void;
   previewingVoiceId: string | null;
   loadingPreviewVoiceId: string | null;
   onPreviewVoice: (voiceId: string) => void;
@@ -36,15 +38,16 @@ export const VoiceLibraryView: React.FC<VoiceLibraryViewProps> = ({
   onOpenCustomVoiceModal,
   onDeleteCustomVoice,
   selectedVoiceId,
+  selectedOfflineVoiceId,
   selectedToneId,
   onSelectTone,
   onUseVoiceInStudio,
+  onUseOfflineVoiceInStudio,
   previewingVoiceId,
   loadingPreviewVoiceId,
   onPreviewVoice,
 }) => {
   const [libraryTab, setLibraryTab] = useState<"cloud" | "offline">("cloud");
-  const [installedOfflineCount, setInstalledOfflineCount] = useState(0);
   const [genderFilter, setGenderFilter] = useState<"all" | VoiceGender>("all");
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -101,10 +104,7 @@ export const VoiceLibraryView: React.FC<VoiceLibraryViewProps> = ({
           >
             <HardDriveDownload className="w-3.5 h-3.5" />
             <span>
-              بسته‌های آفلاین (قابل دانلود)
-              {installedOfflineCount > 0
-                ? ` · ${installedOfflineCount.toLocaleString("fa-IR")}`
-                : ""}
+              صداهای آفلاین داخل برنامه (۲ صدا)
             </span>
           </button>
         </div>
@@ -112,7 +112,8 @@ export const VoiceLibraryView: React.FC<VoiceLibraryViewProps> = ({
 
       {libraryTab === "offline" ? (
         <OfflineVoicesSection
-          onInstalledCountChange={setInstalledOfflineCount}
+          selectedOfflineVoiceId={selectedOfflineVoiceId}
+          onUseOfflineVoiceInStudio={onUseOfflineVoiceInStudio}
         />
       ) : (
         <>

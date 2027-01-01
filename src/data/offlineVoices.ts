@@ -10,149 +10,68 @@ export interface OfflineVoicePack {
   approxSizeMb: number;
   modelFileName: string;
   configFileName: string;
-  relativePath: string; // path relative to VITE_OFFLINE_VOICES_BASE_URL
   linkedVoiceId: string;
   recommendedForFa: string;
+  bundledInApk: boolean;
+  previewTextFa: string;
 }
 
 export interface InstalledOfflinePack {
   id: string;
   nameFa: string;
-  modelFileName: string;
-  configFileName: string;
   totalBytes: number;
-  installedAt: number;
-  storage: "android-fs" | "indexeddb";
+  bundled: boolean;
+  ready: boolean;
 }
 
-export const OFFLINE_VOICE_PACKS: OfflineVoicePack[] = [
+export const BUNDLED_OFFLINE_VOICES: OfflineVoicePack[] = [
   {
     id: "fa_ir_amir_medium",
     modelName: "fa_IR-amir-medium",
-    nameFa: "امیر (مدل آفلاین پایه)",
+    nameFa: "امیر (آفلاین)",
     gender: "male",
     genderLabelFa: "صدای مرد",
     styleFa: "رسا و متعادل",
     descriptionFa:
-      "مدل استاندارد فارسی معیار از خانواده Piper؛ مناسب برای خواندن سریع مقالات، خبرها و متون آموزشی بدون نیاز به اینترنت و بدون مصرف توکن.",
+      "صدای اصلی و باکیفیت آفلاین فارسی که همراه خود برنامه نصب می‌شود؛ مناسب برای خواندن مقالات، اخبار و متن‌های آموزشی بدون نیاز به اینترنت و بدون مصرف توکن.",
     sampleRateHz: 22050,
     approxSizeMb: 63,
-    modelFileName: "fa_IR-amir-medium.onnx",
-    configFileName: "fa_IR-amir-medium.onnx.json",
-    relativePath: "fa/fa_IR/amir/medium",
+    modelFileName: "model.onnx",
+    configFileName: "tokens.txt",
     linkedVoiceId: "farhad",
     recommendedForFa: "آموزشی، مطالعه و متون عمومی",
+    bundledInApk: true,
+    previewTextFa:
+      "سلام، من امیر هستم. این صدا به‌صورت کاملاً آفلاین داخل برنامه قرار دارد و بدون اینترنت کار می‌کند.",
   },
   {
     id: "fa_ir_gyro_medium",
     modelName: "fa_IR-gyro-medium",
-    nameFa: "ژیرو (مدل آفلاین شفاف)",
+    nameFa: "ژیرو (آفلاین)",
     gender: "male",
     genderLabelFa: "صدای مرد",
-    styleFa: "جوان و واضح",
+    styleFa: "جوان و شفاف",
     descriptionFa:
-      "مدل سبک و روان با بیان شفاف کلمات فارسی؛ گزینه مناسب برای مرور یادداشت‌ها، پیام‌های روزانه و استفاده آفلاین در موبایل.",
+      "صدای دوم آفلاین فارسی با بیان شفاف و روان که داخل خود فایل نصبی برنامه قرار دارد؛ مناسب برای پادکست ساده، کتاب و یادداشت‌های روزانه.",
     sampleRateHz: 22050,
     approxSizeMb: 63,
-    modelFileName: "fa_IR-gyro-medium.onnx",
-    configFileName: "fa_IR-gyro-medium.onnx.json",
-    relativePath: "fa/fa_IR/gyro/medium",
+    modelFileName: "model.onnx",
+    configFileName: "tokens.txt",
     linkedVoiceId: "arash",
-    recommendedForFa: "پادکست ساده و یادداشت‌های صوتی",
-  },
-  {
-    id: "fa_ir_ganji_medium",
-    modelName: "fa_IR-ganji-medium",
-    nameFa: "گنجی (مدل آفلاین گرم)",
-    gender: "male",
-    genderLabelFa: "صدای مرد",
-    styleFa: "گرم و پیوسته",
-    descriptionFa:
-      "نسخه بهینه‌سازی‌شده روی پایه فارسی امیر با لحن گرم‌تر برای گوش دادن طولانی به کتاب‌ها و متن‌های پیوسته به‌صورت آفلاین.",
-    sampleRateHz: 22050,
-    approxSizeMb: 63,
-    modelFileName: "fa_IR-ganji-medium.onnx",
-    configFileName: "fa_IR-ganji-medium.onnx.json",
-    relativePath: "fa/fa_IR/ganji/medium",
-    linkedVoiceId: "kian",
-    recommendedForFa: "کتاب، مقاله و مطالعه طولانی",
-  },
-  {
-    id: "fa_ir_ganji_adabi_medium",
-    modelName: "fa_IR-ganji_adabi-medium",
-    nameFa: "گنجی ادبی (مدل آفلاین رسمی)",
-    gender: "male",
-    genderLabelFa: "صدای مرد",
-    styleFa: "ادبی و شمرده",
-    descriptionFa:
-      "تنظیم‌شده برای متن‌های ادبی، رسمی و کتاب‌های فارسی با ریتم شمرده‌تر و خوانایی بالا در حالت بدون اینترنت.",
-    sampleRateHz: 22050,
-    approxSizeMb: 63,
-    modelFileName: "fa_IR-ganji_adabi-medium.onnx",
-    configFileName: "fa_IR-ganji_adabi-medium.onnx.json",
-    relativePath: "fa/fa_IR/ganji_adabi/medium",
-    linkedVoiceId: "sohrab",
-    recommendedForFa: "متون ادبی، کتاب و گزارش رسمی",
+    recommendedForFa: "پادکست ساده، کتاب و یادداشت",
+    bundledInApk: true,
+    previewTextFa:
+      "درود، من ژیرو هستم. می‌توانم متن‌های فارسی شما را در هر زمان و حتی بدون اتصال به اینترنت بخوانم.",
   },
 ];
 
-export const DEFAULT_OFFLINE_VOICES_BASE_URL = (
-  import.meta.env.VITE_OFFLINE_VOICES_BASE_URL ?? ""
-)
-  .trim()
-  .replace(/\/+$/, "");
+// Keep alias so existing imports continue working cleanly
+export const OFFLINE_VOICE_PACKS = BUNDLED_OFFLINE_VOICES;
 
-const CUSTOM_BASE_URL_KEY = "avanegar_offline_voices_base_url";
-
-export function isValidHttpsBaseUrl(rawUrl: string): boolean {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return false;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
-export function loadOfflineVoicesBaseUrl(): string {
-  if (typeof window !== "undefined") {
-    try {
-      const saved = window.localStorage.getItem(CUSTOM_BASE_URL_KEY)?.trim();
-      if (saved && isValidHttpsBaseUrl(saved)) {
-        return saved.replace(/\/+$/, "");
-      }
-    } catch {
-      // Ignore storage errors
-    }
-  }
-  return DEFAULT_OFFLINE_VOICES_BASE_URL;
-}
-
-export function saveOfflineVoicesBaseUrl(rawUrl: string): void {
-  if (typeof window === "undefined") return;
-  try {
-    const cleaned = rawUrl.trim().replace(/\/+$/, "");
-    if (!cleaned) {
-      window.localStorage.removeItem(CUSTOM_BASE_URL_KEY);
-    } else if (isValidHttpsBaseUrl(cleaned)) {
-      window.localStorage.setItem(CUSTOM_BASE_URL_KEY, cleaned);
-    }
-  } catch {
-    // Ignore storage errors
-  }
-}
-
-export function buildPackDownloadUrls(
-  pack: OfflineVoicePack,
-  baseUrl: string
-): { modelUrl: string; configUrl: string } | null {
-  const cleanBase = baseUrl.trim().replace(/\/+$/, "");
-  if (!isValidHttpsBaseUrl(cleanBase)) return null;
-  return {
-    modelUrl: `${cleanBase}/${pack.relativePath}/${pack.modelFileName}`,
-    configUrl: `${cleanBase}/${pack.relativePath}/${pack.configFileName}`,
-  };
+export function getOfflineVoiceById(id: string): OfflineVoicePack {
+  return (
+    BUNDLED_OFFLINE_VOICES.find((v) => v.id === id) ?? BUNDLED_OFFLINE_VOICES[0]
+  );
 }
 
 export function formatBytesFa(bytes: number): string {

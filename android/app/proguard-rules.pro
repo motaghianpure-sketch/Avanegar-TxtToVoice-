@@ -27,3 +27,6 @@
 -keep class ir.avanegar.studio.BazaarBillingPlugin { *; }
 -keep class ir.avanegar.studio.OfflineVoicesPlugin { *; }
 
+# Sherpa-ONNX Offline TTS JNI Engine
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+

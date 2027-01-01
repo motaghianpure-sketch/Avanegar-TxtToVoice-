@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build-apk:
-    name: Build APK (Debug & Optional Signed Release)
+    name: Build APK (with 2 Bundled Offline Persian Voices)
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -44,11 +44,63 @@ jobs:
       - name: Build web assets
         env:
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
-          VITE_OFFLINE_VOICES_BASE_URL: ${{ vars.VITE_OFFLINE_VOICES_BASE_URL }}
         run: npm run build
 
       - name: Sync web assets with Capacitor Android
         run: npx cap sync android
+
+      - name: Download Sherpa-ONNX engine & 2 Persian offline voice packs
+        run: |
+          set -euo pipefail
+          mkdir -p android/app/libs android/app/src/main/assets/offline_voices
+
+          echo "Downloading sherpa-onnx-1.13.8.aar..."
+          curl -fSL -o android/app/libs/sherpa-onnx.aar \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-1.13.8.aar"
+
+          bundle_voice() {
+            local archive_url="$1"
+            local pack_id="$2"
+            local tmp_dir="${RUNNER_TEMP}/${pack_id}"
+            local dest_dir="android/app/src/main/assets/offline_voices/${pack_id}"
+
+            rm -rf "$tmp_dir" "$dest_dir"
+            mkdir -p "$tmp_dir" "$dest_dir"
+
+            echo "Downloading ${pack_id}..."
+            curl -fSL -o "${tmp_dir}/model.tar.bz2" "$archive_url"
+            tar -xjf "${tmp_dir}/model.tar.bz2" -C "$tmp_dir"
+
+            local extracted_dir
+            extracted_dir="$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+            if [ -z "$extracted_dir" ]; then
+              echo "ERROR: Could not find extracted folder for ${pack_id}" >&2
+              exit 1
+            fi
+
+            local onnx_file
+            onnx_file="$(find "$extracted_dir" -maxdepth 1 -name '*.onnx' | head -n 1)"
+            if [ -z "$onnx_file" ]; then
+              echo "ERROR: Could not find .onnx file for ${pack_id}" >&2
+              exit 1
+            fi
+
+            cp "$onnx_file" "${dest_dir}/model.onnx"
+            cp "${extracted_dir}/tokens.txt" "${dest_dir}/tokens.txt"
+            cp -r "${extracted_dir}/espeak-ng-data" "${dest_dir}/espeak-ng-data"
+
+            rm -rf "$tmp_dir"
+            echo "Bundled ${pack_id} successfully:"
+            ls -lh "$dest_dir"
+          }
+
+          bundle_voice \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-fa_IR-amir-medium.tar.bz2" \
+            "fa_ir_amir_medium"
+
+          bundle_voice \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-fa_IR-gyro-medium.tar.bz2" \
+            "fa_ir_gyro_medium"
 
       - name: Make Gradle wrapper executable
         run: chmod +x android/gradlew
