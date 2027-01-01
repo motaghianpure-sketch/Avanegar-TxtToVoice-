@@ -10,7 +10,19 @@
 - `android/app/build.gradle`: وابستگی Poolakey و خواندن ایمن `BAZAAR_RSA_PUBLIC_KEY` از `local.properties`
 - `android/app/src/main/AndroidManifest.xml`: مجوز ضبط صدا (`RECORD_AUDIO`)، اعلان `<queries>` برای `com.farsitel.bazaar` (اندروید ۱۱+) و اجبار HTTPS (`usesCleartextTraffic="false"`)
 
-## مراحل ساخت نسخه نهایی برای کافه بازار
+## ساخت خودکار فایل APK در GitHub (بدون نیاز به Android Studio)
+فایل `.github/workflows/build-android-apk.yml` به پروژه اضافه شده است:
+1. پس از انتقال پروژه به GitHub، به تب **Actions** بروید و workflow با نام **Build Android APK** را باز کنید (روی هر Push به شاخه `main`/`master` یا با زدن **Run workflow** به‌صورت دستی اجرا می‌شود).
+2. پس از پایان اجرا، از بخش **Artifacts** فایل **`avanegar-debug-apk`** را دانلود و از حالت زیپ خارج کنید تا فایل `app-debug.apk` را روی گوشی نصب نمایید.
+3. برای ساخت **نسخه نهایی امضاشده (APK و AAB)** مخصوص انتشار در کافه بازار، در تنظیمات مخزن GitHub (**Settings → Secrets and variables → Actions**) این مقادیر را ثبت کنید:
+   - `BAZAAR_RSA_PUBLIC_KEY` (کلید عمومی RSA کافه بازار)
+   - `ANDROID_KEYSTORE_BASE64` (فایل keystore تبدیل‌شده به base64)
+   - `ANDROID_KEYSTORE_PASSWORD`
+   - `ANDROID_KEY_ALIAS`
+   - `ANDROID_KEY_PASSWORD`
+   با ثبت این ۵ مقدار، در هر اجرا خروجی امضاشده در artifact با نام **`avanegar-release-bazaar`** آماده دانلود می‌شود.
+
+## مراحل ساخت دستی با Android Studio (اختیاری)
 1. پروژه را به **GitHub** منتقل کرده و روی سیستم خود کلون کنید.
 2. دستورهای زیر را اجرا کنید:
    ```bash
