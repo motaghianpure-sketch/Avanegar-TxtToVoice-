@@ -48,6 +48,8 @@ import { VoiceLibraryView } from "./components/VoiceLibraryView.tsx";
 import { ArchiveView } from "./components/ArchiveView.tsx";
 import { CustomVoiceModal } from "./components/CustomVoiceModal.tsx";
 import { TextSplitGuide } from "./components/TextSplitGuide.tsx";
+import { PWAInstallButton } from "./components/PWAInstallButton.tsx";
+import { OfflineIndicator } from "./components/OfflineIndicator.tsx";
 
 type AppTab = "studio" | "voices" | "archive";
 type ThemeMode = "light" | "dark";
@@ -767,8 +769,10 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Primary Action + Theme Toggle */}
+          {/* Zone 3: Install Prompt (when eligible) + Primary Action + Theme Toggle */}
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton variant="header" />
+
             <button
               type="button"
               onClick={() =>
@@ -1260,7 +1264,11 @@ export default function App() {
       <footer className="border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 mt-auto transition-colors duration-200">
         <div className="max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
           <span>آوانگار — استودیو تبدیل متن به گفتار و نریشن فارسی</span>
-          <span>خروجی صوتی با کیفیت WAV 24kHz · ذخیره‌سازی محلی در مرورگر</span>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <span>خروجی صوتی WAV 24kHz · ذخیره‌سازی محلی</span>
+            <span aria-hidden="true">·</span>
+            <PWAInstallButton variant="footer" />
+          </div>
         </div>
       </footer>
 
@@ -1270,6 +1278,9 @@ export default function App() {
         onClose={() => setIsCustomVoiceModalOpen(false)}
         onSaveVoice={handleSaveCustomVoice}
       />
+
+      {/* Offline Connectivity Banner */}
+      <OfflineIndicator />
     </div>
   );
 }
