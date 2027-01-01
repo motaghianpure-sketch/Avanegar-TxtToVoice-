@@ -384,6 +384,32 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: "15mb" }));
 
+  // Allowlist CORS strictly for Capacitor Android WebView origins and optional ALLOWED_ORIGINS
+  const extraAllowedOrigins = (process.env.ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((o) => o.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  const allowedOrigins = new Set<string>([
+    "https://localhost",
+    "http://localhost",
+    "capacitor://localhost",
+    ...extraAllowedOrigins,
+  ]);
+  app.use("/api", (req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && allowedOrigins.has(origin.replace(/\/+$/, ""))) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    }
+    if (req.method === "OPTIONS") {
+      res.sendStatus(204);
+      return;
+    }
+    next();
+  });
+
   // Analyze recorded/uploaded user voice sample to build a matching Voice Design persona
   app.post("/api/voice-profile", async (req, res) => {
     try {

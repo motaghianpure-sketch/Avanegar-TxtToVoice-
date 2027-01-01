@@ -28,6 +28,7 @@ import {
   startBazaarPurchase,
 } from "../native/bazaarBilling.ts";
 import { formatPersianDate } from "../utils/audio.ts";
+import { apiFetchJson } from "../utils/api.ts";
 
 interface BillingViewProps {
   wallet: WalletState;
@@ -64,8 +65,9 @@ export const BillingView: React.FC<BillingViewProps> = ({
 
   useEffect(() => {
     let active = true;
-    fetch("/api/bazaar/status")
-      .then((res) => res.json())
+    apiFetchJson<{ configured?: boolean; packageName?: string | null }>(
+      "/api/bazaar/status"
+    )
       .then((data) => {
         if (!active) return;
         setBazaarStatus({
@@ -93,7 +95,16 @@ export const BillingView: React.FC<BillingViewProps> = ({
     setCheckoutSuccess(null);
     setIsVerifying(true);
     try {
-      const res = await fetch("/api/bazaar/verify", {
+      const data = await apiFetchJson<{
+        verified?: boolean;
+        error?: string;
+        packageId: string;
+        titleFa: string;
+        tier: BillingTierId;
+        tokens: number;
+        priceTomans: number;
+        reference: string;
+      }>("/api/bazaar/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -101,8 +112,7 @@ export const BillingView: React.FC<BillingViewProps> = ({
           purchaseToken: token.trim(),
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data?.verified) {
+      if (!data?.verified) {
         throw new Error(data?.error || "تأیید خرید توسط کافه بازار انجام نشد.");
       }
 

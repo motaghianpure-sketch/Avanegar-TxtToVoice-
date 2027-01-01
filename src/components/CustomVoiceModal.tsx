@@ -15,6 +15,7 @@ import type {
   VoiceGender,
   VoiceProfile,
 } from "../data/catalog.ts";
+import { apiFetchJson } from "../utils/api.ts";
 
 interface CustomVoiceModalProps {
   isOpen: boolean;
@@ -282,7 +283,7 @@ export const CustomVoiceModal: React.FC<CustomVoiceModalProps> = ({
     setIsAnalyzing(true);
     try {
       const audioBase64 = await blobToBase64(sampleBlob);
-      const res = await fetch("/api/voice-profile", {
+      const data = await apiFetchJson<AnalysisResult>("/api/voice-profile", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -291,11 +292,7 @@ export const CustomVoiceModal: React.FC<CustomVoiceModalProps> = ({
           label: voiceName.trim(),
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || "خطا در تحلیل ویژگی‌های صدا.");
-      }
-      setAnalysis(data as AnalysisResult);
+      setAnalysis(data);
     } catch (err) {
       setErrorMsg(
         err instanceof Error

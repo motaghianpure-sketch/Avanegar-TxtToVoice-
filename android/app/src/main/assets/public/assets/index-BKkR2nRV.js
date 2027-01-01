@@ -11653,6 +11653,46 @@ var Scissors = createLucideIcon("scissors", [
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var Server = createLucideIcon("server", [
+	["rect", {
+		width: "20",
+		height: "8",
+		x: "2",
+		y: "2",
+		rx: "2",
+		ry: "2",
+		key: "ngkwjq"
+	}],
+	["rect", {
+		width: "20",
+		height: "8",
+		x: "2",
+		y: "14",
+		rx: "2",
+		ry: "2",
+		key: "iecqi9"
+	}],
+	["line", {
+		x1: "6",
+		x2: "6.01",
+		y1: "6",
+		y2: "6",
+		key: "16zg32"
+	}],
+	["line", {
+		x1: "6",
+		x2: "6.01",
+		y1: "18",
+		y2: "18",
+		key: "nzw8ys"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var Settings2 = createLucideIcon("settings-2", [
 	["path", {
 		d: "M14 17H5",
@@ -14699,6 +14739,76 @@ var ArchiveView = ({ records, playingArchiveId, onTogglePlayRecord, onLoadIntoSt
 		})]
 	});
 };
+// src/utils/api.ts
+var API_BASE_STORAGE_KEY = "avanegar_api_base_url";
+var ApiConfigError = class extends Error {
+	constructor(message) {
+		super(message);
+		this.name = "ApiConfigError";
+	}
+};
+function isNativeApp() {
+	try {
+		return Capacitor.isNativePlatform();
+	} catch {
+		return false;
+	}
+}
+function isValidApiBaseUrl(rawUrl) {
+	const trimmed = rawUrl.trim();
+	if (!trimmed) return false;
+	try {
+		return new URL(trimmed).protocol === "https:";
+	} catch {
+		return false;
+	}
+}
+function getApiBaseUrl() {
+	if (typeof window !== "undefined") try {
+		const saved = window.localStorage.getItem(API_BASE_STORAGE_KEY)?.trim();
+		if (saved && isValidApiBaseUrl(saved)) return saved.replace(/\/+$/, "");
+	} catch {}
+	return "";
+}
+function saveApiBaseUrl(rawUrl) {
+	if (typeof window === "undefined") return;
+	const cleaned = rawUrl.trim().replace(/\/+$/, "");
+	try {
+		if (!cleaned) window.localStorage.removeItem(API_BASE_STORAGE_KEY);
+		else if (isValidApiBaseUrl(cleaned)) window.localStorage.setItem(API_BASE_STORAGE_KEY, cleaned);
+	} catch {}
+}
+function resolveApiUrl(path) {
+	const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+	const baseUrl = getApiBaseUrl();
+	if (baseUrl) return `${baseUrl}${normalizedPath}`;
+	if (isNativeApp()) throw new ApiConfigError("آدرس سرور برنامه هنوز در نسخه اندروید تنظیم نشده است. روی «تنظیم آدرس سرور» بزنید و نشانی HTTPS سرور منتشرشده را وارد کنید.");
+	return normalizedPath;
+}
+async function apiFetchJson(path, init) {
+	const url = resolveApiUrl(path);
+	let res;
+	try {
+		res = await fetch(url, init);
+	} catch {
+		throw new Error(isNativeApp() ? "ارتباط با سرور برقرار نشد. اینترنت گوشی و آدرس سرور برنامه را بررسی کنید." : "ارتباط با سرور برقرار نشد. اتصال اینترنت خود را بررسی کنید و دوباره تلاش کنید.");
+	}
+	if (!(res.headers.get("content-type") ?? "").toLowerCase().includes("application/json")) {
+		if (isNativeApp()) throw new ApiConfigError("نشانی واردشده به سرور API آوانگار متصل نیست. لطفاً آدرس دقیق HTTPS سرور منتشرشده را در بخش «تنظیم آدرس سرور» بررسی کنید.");
+		throw new Error(`پاسخ نامعتبر از سرور دریافت شد (کد ${res.status}). لطفاً دوباره تلاش کنید.`);
+	}
+	let data;
+	try {
+		data = await res.json();
+	} catch {
+		throw new Error("خواندن پاسخ سرور ناموفق بود. لطفاً دوباره تلاش کنید.");
+	}
+	if (!res.ok) {
+		const errMessage = data && typeof data === "object" && "error" in data && typeof data.error === "string" ? data.error : `درخواست با خطا مواجه شد (کد ${res.status}).`;
+		throw new Error(errMessage);
+	}
+	return data;
+}
 // src/components/CustomVoiceModal.tsx
 function blobToBase64(blob) {
 	return new Promise((resolve, reject) => {
@@ -14877,7 +14987,7 @@ var CustomVoiceModal = ({ isOpen, onClose, onSaveVoice }) => {
 		setIsAnalyzing(true);
 		try {
 			const audioBase64 = await blobToBase64(sampleBlob);
-			const res = await fetch("/api/voice-profile", {
+			const data = await apiFetchJson("/api/voice-profile", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
@@ -14886,8 +14996,6 @@ var CustomVoiceModal = ({ isOpen, onClose, onSaveVoice }) => {
 					label: voiceName.trim()
 				})
 			});
-			const data = await res.json();
-			if (!res.ok) throw new Error(data?.error || "خطا در تحلیل ویژگی‌های صدا.");
 			setAnalysis(data);
 		} catch (err) {
 			setErrorMsg(err instanceof Error ? err.message : "در تحلیل نمونه صوتی خطایی رخ داد. دوباره تلاش کنید.");
@@ -15777,7 +15885,7 @@ var BillingView = ({ wallet, onVerifiedPurchase }) => {
 	const hasNativeBilling = isAndroidBazaarBillingAvailable();
 	import_react.useEffect(() => {
 		let active = true;
-		fetch("/api/bazaar/status").then((res) => res.json()).then((data) => {
+		apiFetchJson("/api/bazaar/status").then((data) => {
 			if (!active) return;
 			setBazaarStatus({
 				loaded: true,
@@ -15801,7 +15909,7 @@ var BillingView = ({ wallet, onVerifiedPurchase }) => {
 		setCheckoutSuccess(null);
 		setIsVerifying(true);
 		try {
-			const res = await fetch("/api/bazaar/verify", {
+			const data = await apiFetchJson("/api/bazaar/verify", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
@@ -15809,8 +15917,7 @@ var BillingView = ({ wallet, onVerifiedPurchase }) => {
 					purchaseToken: token.trim()
 				})
 			});
-			const data = await res.json();
-			if (!res.ok || !data?.verified) throw new Error(data?.error || "تأیید خرید توسط کافه بازار انجام نشد.");
+			if (!data?.verified) throw new Error(data?.error || "تأیید خرید توسط کافه بازار انجام نشد.");
 			onVerifiedPurchase({
 				packageId: data.packageId,
 				titleFa: data.titleFa,
@@ -16226,6 +16333,112 @@ var BillingView = ({ wallet, onVerifiedPurchase }) => {
 		]
 	});
 };
+// src/components/ServerConfigModal.tsx
+var ServerConfigModal = ({ isOpen, onClose, onSaved }) => {
+	const [urlInput, setUrlInput] = import_react.useState(() => getApiBaseUrl());
+	const [isTesting, setIsTesting] = import_react.useState(false);
+	const [errorMsg, setErrorMsg] = import_react.useState(null);
+	const [successMsg, setSuccessMsg] = import_react.useState(null);
+	if (!isOpen) return null;
+	const handleSubmit = async (e) => {
+		e.preventDefault();
+		setErrorMsg(null);
+		setSuccessMsg(null);
+		const cleaned = urlInput.trim().replace(/\/+$/, "");
+		if (!isValidApiBaseUrl(cleaned)) {
+			setErrorMsg("لطفاً یک آدرس معتبر HTTPS وارد کنید (مثال: https://your-app.run.app).");
+			return;
+		}
+		setIsTesting(true);
+		try {
+			const res = await fetch(`${cleaned}/api/bazaar/status`, { method: "GET" });
+			const contentType = res.headers.get("content-type") ?? "";
+			if (!res.ok || !contentType.toLowerCase().includes("application/json")) throw new Error("این آدرس پاسخ معتبر سرور آوانگار را برنگرداند. آدرس منتشرشده برنامه را بررسی کنید.");
+			saveApiBaseUrl(cleaned);
+			setSuccessMsg("اتصال به سرور با موفقیت تأیید و ذخیره شد.");
+			onSaved(cleaned);
+		} catch (err) {
+			setErrorMsg(err instanceof Error ? err.message : "برقراری ارتباط با این آدرس ناموفق بود.");
+		} finally {
+			setIsTesting(false);
+		}
+	};
+	return /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+		role: "dialog",
+		"aria-modal": "true",
+		"aria-labelledby": "server-config-title",
+		className: "fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4",
+		onClick: (e) => {
+			if (e.target === e.currentTarget && !isTesting) onClose();
+		},
+		children: /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+			className: "w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-xl overflow-hidden",
+			children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+				className: "flex items-center justify-between gap-3 px-5 py-4 border-b border-zinc-200 dark:border-zinc-800",
+				children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+					className: "flex items-center gap-2",
+					children: [/* @__PURE__ */ import_jsx_runtime.jsx(Server, { className: "w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsx("h2", {
+						id: "server-config-title",
+						className: "text-sm font-bold text-zinc-900 dark:text-zinc-100",
+						children: "تنظیم آدرس سرور آوانگار"
+					})]
+				}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+					type: "button",
+					onClick: onClose,
+					"aria-label": "بستن",
+					className: "p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer",
+					children: /* @__PURE__ */ import_jsx_runtime.jsx(X, { className: "w-4 h-4" })
+				})]
+			}), /* @__PURE__ */ import_jsx_runtime.jsxs("form", {
+				onSubmit: handleSubmit,
+				className: "p-5 space-y-4",
+				children: [
+					/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+						className: "text-xs text-zinc-600 dark:text-zinc-400 leading-6",
+						children: "برای تولید نریشن صوتی، شنیدن نمونه صداها و تأیید پرداخت کافه بازار داخل نسخه اندروید، نشانی HTTPS سرور منتشرشده برنامه را وارد کنید."
+					}),
+					/* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [/* @__PURE__ */ import_jsx_runtime.jsx("label", {
+						htmlFor: "api-base-url-input",
+						className: "block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5",
+						children: "آدرس سرور (HTTPS)"
+					}), /* @__PURE__ */ import_jsx_runtime.jsx("input", {
+						id: "api-base-url-input",
+						dir: "ltr",
+						type: "url",
+						value: urlInput,
+						onChange: (e) => setUrlInput(e.target.value),
+						placeholder: "https://your-published-app.run.app",
+						className: "w-full px-3 py-2 text-xs font-mono text-zinc-900 dark:text-zinc-100 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-lg focus:outline-none focus:border-blue-700 dark:focus:border-blue-500"
+					})] }),
+					errorMsg && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						role: "alert",
+						className: "px-3.5 py-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/70 flex items-start gap-2 text-xs text-red-800 dark:text-red-200 leading-6",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsx(CircleAlert, { className: "w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: errorMsg })]
+					}),
+					successMsg && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						role: "status",
+						className: "px-3.5 py-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 flex items-start gap-2 text-xs text-emerald-800 dark:text-emerald-200 leading-6",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsx(Check, { className: "w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: successMsg })]
+					}),
+					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: "flex items-center justify-end gap-2 pt-1",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+							type: "button",
+							onClick: onClose,
+							className: "px-4 py-2 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors cursor-pointer",
+							children: "بستن"
+						}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+							type: "submit",
+							disabled: isTesting || !urlInput.trim(),
+							className: "inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-700 disabled:bg-zinc-300 dark:disabled:bg-zinc-700 disabled:text-zinc-500 dark:disabled:text-zinc-400 rounded-lg transition-colors cursor-pointer",
+							children: [isTesting && /* @__PURE__ */ import_jsx_runtime.jsx(LoaderCircle, { className: "w-3.5 h-3.5 animate-spin" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "بررسی اتصال و ذخیره" })]
+						})]
+					})
+				]
+			})]
+		})
+	});
+};
 // src/App.tsx
 var THEME_STORAGE_KEY = "avanegar_theme";
 function createTurnId() {
@@ -16266,6 +16479,9 @@ function App() {
 	const [engine, setEngine] = import_react.useState("standard");
 	const [customDirection, setCustomDirection] = import_react.useState("");
 	const isOnline = useOnlineStatus();
+	const runningInNativeApk = isNativeApp();
+	const [apiBaseUrl, setApiBaseUrl] = import_react.useState(() => getApiBaseUrl());
+	const [isServerModalOpen, setIsServerModalOpen] = import_react.useState(false);
 	const [isOfflineSpeaking, setIsOfflineSpeaking] = import_react.useState(false);
 	const [isGenerating, setIsGenerating] = import_react.useState(false);
 	const [errorMsg, setErrorMsg] = import_react.useState(null);
@@ -16378,7 +16594,7 @@ function App() {
 		stopAuxAudio();
 		setLoadingPreviewVoiceId(voiceId);
 		try {
-			const res = await fetch("/api/tts/preview", {
+			const data = await apiFetchJson("/api/tts/preview", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
@@ -16387,8 +16603,6 @@ function App() {
 					customVoice
 				})
 			});
-			const data = await res.json();
-			if (!res.ok) throw new Error(data?.error || "خطا در دریافت نمونه صدای انتخاب‌شده.");
 			previewClientCacheRef.current.set(cacheKey, {
 				audioBase64: data.audioBase64,
 				mimeType: data.mimeType || "audio/wav"
@@ -16396,6 +16610,7 @@ function App() {
 			setPreviewingVoiceId(voiceId);
 			playAuxBase64(data.audioBase64, data.mimeType || "audio/wav", () => setPreviewingVoiceId(null));
 		} catch (err) {
+			if (err instanceof ApiConfigError) setIsServerModalOpen(true);
 			setErrorMsg(err instanceof Error ? err.message : "خطا در پخش نمونه صدا. دوباره تلاش کنید.");
 		} finally {
 			setLoadingPreviewVoiceId(null);
@@ -16507,13 +16722,11 @@ function App() {
 				intensity,
 				customDirection: customDirection.trim()
 			};
-			const res = await fetch("/api/tts", {
+			const data = await apiFetchJson("/api/tts", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify(payload)
 			});
-			const data = await res.json();
-			if (!res.ok) throw new Error(data?.error || "در تولید فایل صوتی خطایی رخ داد.");
 			const audioBase64 = data.audioBase64;
 			const mimeType = data.mimeType || "audio/wav";
 			const { durationSec, peaks } = await analyzeAudioWaveform(audioBase64, 72);
@@ -16567,6 +16780,7 @@ function App() {
 				return nextState;
 			});
 		} catch (err) {
+			if (err instanceof ApiConfigError) setIsServerModalOpen(true);
 			setErrorMsg(err instanceof Error ? err.message : "در اتصال به سرویس تولید صدا خطایی رخ داد.");
 		} finally {
 			setIsGenerating(false);
@@ -16837,6 +17051,18 @@ function App() {
 			/* @__PURE__ */ import_jsx_runtime.jsxs("main", {
 				className: "flex-1 w-full max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8",
 				children: [
+					runningInNativeApk && !apiBaseUrl && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: "mb-5 px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "flex items-start gap-2.5 leading-6",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx(Server, { className: "w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-1" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "برای کار کردن تولید صدا، پیش‌نمایش و پرداخت درون نسخه اندروید، آدرس سرور HTTPS منتشرشده برنامه را تنظیم کنید (در غیر این صورت می‌توانید از خواندن آفلاین استفاده کنید)." })]
+						}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+							type: "button",
+							onClick: () => setIsServerModalOpen(true),
+							className: "px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer",
+							children: "تنظیم آدرس سرور"
+						})]
+					}),
 					errorMsg && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 						role: "alert",
 						className: "mb-5 px-4 py-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/70 flex items-start justify-between gap-3 text-xs text-red-800 dark:text-red-200",
@@ -17151,7 +17377,7 @@ function App() {
 											})]
 										}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 											className: "flex flex-wrap items-center gap-2.5 shrink-0",
-											children: [!isOnline && /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+											children: [(!isOnline || runningInNativeApk && !apiBaseUrl) && /* @__PURE__ */ import_jsx_runtime.jsx("button", {
 												type: "button",
 												onClick: async () => {
 													if (isOfflineSpeaking) {
@@ -17256,6 +17482,15 @@ function App() {
 						className: "flex flex-wrap items-center justify-center gap-3",
 						children: [
 							/* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "خروجی صوتی WAV 24kHz · ذخیره‌سازی محلی" }),
+							runningInNativeApk && /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+								"aria-hidden": "true",
+								children: "·"
+							}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+								type: "button",
+								onClick: () => setIsServerModalOpen(true),
+								className: "hover:text-zinc-900 dark:hover:text-zinc-100 hover:underline cursor-pointer",
+								children: apiBaseUrl ? "تغییر آدرس سرور" : "تنظیم آدرس سرور"
+							})] }),
 							/* @__PURE__ */ import_jsx_runtime.jsx("span", {
 								"aria-hidden": "true",
 								children: "·"
@@ -17269,6 +17504,15 @@ function App() {
 				isOpen: isCustomVoiceModalOpen,
 				onClose: () => setIsCustomVoiceModalOpen(false),
 				onSaveVoice: handleSaveCustomVoice
+			}),
+			/* @__PURE__ */ import_jsx_runtime.jsx(ServerConfigModal, {
+				isOpen: isServerModalOpen,
+				onClose: () => setIsServerModalOpen(false),
+				onSaved: (newUrl) => {
+					setApiBaseUrl(newUrl);
+					setErrorMsg(null);
+					setIsServerModalOpen(false);
+				}
 			}),
 			/* @__PURE__ */ import_jsx_runtime.jsx(OfflineIndicator, {})
 		]

@@ -561,6 +561,10 @@
     display: block;
   }
 
+  .contents {
+    display: contents;
+  }
+
   .flex {
     display: flex;
   }
@@ -2128,6 +2132,16 @@
   @supports (color: color-mix(in lab, red, red)) {
     .dark\:bg-amber-950\/30:where(.dark, .dark *) {
       background-color: color-mix(in oklab, var(--color-amber-950) 30%, transparent);
+    }
+  }
+
+  .dark\:bg-amber-950\/35:where(.dark, .dark *) {
+    background-color: #46190159;
+  }
+
+  @supports (color: color-mix(in lab, red, red)) {
+    .dark\:bg-amber-950\/35:where(.dark, .dark *) {
+      background-color: color-mix(in oklab, var(--color-amber-950) 35%, transparent);
     }
   }
 

@@ -6,6 +6,7 @@ import {
   Moon,
   Plus,
   Scissors,
+  Server,
   Square,
   Sun,
   Trash2,
@@ -69,6 +70,13 @@ import {
   speakOfflineWithDeviceTts,
   stopOfflineDeviceTts,
 } from "./native/offlineVoices.ts";
+import {
+  ApiConfigError,
+  apiFetchJson,
+  getApiBaseUrl,
+  isNativeApp,
+} from "./utils/api.ts";
+import { ServerConfigModal } from "./components/ServerConfigModal.tsx";
 
 type AppTab = "studio" | "voices" | "archive" | "billing";
 type ThemeMode = "light" | "dark";
@@ -151,6 +159,9 @@ export default function App() {
 
   // Generation & error state
   const isOnline = useOnlineStatus();
+  const runningInNativeApk = isNativeApp();
+  const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => getApiBaseUrl());
+  const [isServerModalOpen, setIsServerModalOpen] = useState<boolean>(false);
   const [isOfflineSpeaking, setIsOfflineSpeaking] = useState<boolean>(false);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -309,7 +320,10 @@ export default function App() {
       stopAuxAudio();
       setLoadingPreviewVoiceId(voiceId);
       try {
-        const res = await fetch("/api/tts/preview", {
+        const data = await apiFetchJson<{
+          audioBase64: string;
+          mimeType?: string;
+        }>("/api/tts/preview", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -318,12 +332,6 @@ export default function App() {
             customVoice,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(
-            data?.error || "خطا در دریافت نمونه صدای انتخاب‌شده."
-          );
-        }
         previewClientCacheRef.current.set(cacheKey, {
           audioBase64: data.audioBase64,
           mimeType: data.mimeType || "audio/wav",
@@ -335,6 +343,9 @@ export default function App() {
           () => setPreviewingVoiceId(null)
         );
       } catch (err) {
+        if (err instanceof ApiConfigError) {
+          setIsServerModalOpen(true);
+        }
         setErrorMsg(
           err instanceof Error
             ? err.message
@@ -481,16 +492,14 @@ export default function App() {
               customDirection: customDirection.trim(),
             };
 
-      const res = await fetch("/api/tts", {
+      const data = await apiFetchJson<{
+        audioBase64: string;
+        mimeType?: string;
+      }>("/api/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || "در تولید فایل صوتی خطایی رخ داد.");
-      }
 
       const audioBase64: string = data.audioBase64;
       const mimeType: string = data.mimeType || "audio/wav";
@@ -579,6 +588,9 @@ export default function App() {
         });
       }
     } catch (err) {
+      if (err instanceof ApiConfigError) {
+        setIsServerModalOpen(true);
+      }
       setErrorMsg(
         err instanceof Error
           ? err.message
@@ -943,6 +955,24 @@ export default function App() {
 
       {/* Main Content Viewport */}
       <main className="flex-1 w-full max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+        {runningInNativeApk && !apiBaseUrl && (
+          <div className="mb-5 px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
+            <div className="flex items-start gap-2.5 leading-6">
+              <Server className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-1" />
+              <span>
+                برای کار کردن تولید صدا، پیش‌نمایش و پرداخت درون نسخه اندروید، آدرس سرور HTTPS منتشرشده برنامه را تنظیم کنید (در غیر این صورت می‌توانید از خواندن آفلاین استفاده کنید).
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsServerModalOpen(true)}
+              className="px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              تنظیم آدرس سرور
+            </button>
+          </div>
+        )}
+
         {errorMsg && (
           <div
             role="alert"
@@ -1327,7 +1357,7 @@ export default function App() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                      {!isOnline && (
+                      {(!isOnline || (runningInNativeApk && !apiBaseUrl)) && (
                         <button
                           type="button"
                           onClick={async () => {
@@ -1490,6 +1520,18 @@ export default function App() {
           <span>آوانگار — استودیو تبدیل متن به گفتار و نریشن فارسی</span>
           <div className="flex flex-wrap items-center justify-center gap-3">
             <span>خروجی صوتی WAV 24kHz · ذخیره‌سازی محلی</span>
+            {runningInNativeApk && (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => setIsServerModalOpen(true)}
+                  className="hover:text-zinc-900 dark:hover:text-zinc-100 hover:underline cursor-pointer"
+                >
+                  {apiBaseUrl ? "تغییر آدرس سرور" : "تنظیم آدرس سرور"}
+                </button>
+              </>
+            )}
             <span aria-hidden="true">·</span>
             <PWAInstallButton variant="footer" />
           </div>
@@ -1501,6 +1543,17 @@ export default function App() {
         isOpen={isCustomVoiceModalOpen}
         onClose={() => setIsCustomVoiceModalOpen(false)}
         onSaveVoice={handleSaveCustomVoice}
+      />
+
+      {/* Android API Server Configuration Modal */}
+      <ServerConfigModal
+        isOpen={isServerModalOpen}
+        onClose={() => setIsServerModalOpen(false)}
+        onSaved={(newUrl) => {
+          setApiBaseUrl(newUrl);
+          setErrorMsg(null);
+          setIsServerModalOpen(false);
+        }}
       />
 
       {/* Offline Connectivity Banner */}
