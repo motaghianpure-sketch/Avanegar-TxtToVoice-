@@ -17,6 +17,9 @@ export interface VoiceProfile {
   descriptionFa: string;
   personaPrompt: string;
   previewTextFa: string;
+  isCustom?: boolean;
+  createdAt?: number;
+  recommendedPace?: SpeakingPace;
 }
 
 export interface TonePreset {
@@ -361,8 +364,49 @@ export const DIALOGUE_SAMPLES: DialogueSample[] = [
   },
 ];
 
-export function getVoiceById(id: string): VoiceProfile {
-  return VOICES.find((v) => v.id === id) ?? VOICES[0];
+const CUSTOM_VOICES_STORAGE_KEY = "avanegar_custom_voices_v1";
+
+export function loadCustomVoices(): VoiceProfile[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_VOICES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (v): v is VoiceProfile =>
+        v &&
+        typeof v.id === "string" &&
+        typeof v.nameFa === "string" &&
+        typeof v.personaPrompt === "string" &&
+        (v.gender === "female" || v.gender === "male")
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomVoices(voices: VoiceProfile[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      CUSTOM_VOICES_STORAGE_KEY,
+      JSON.stringify(voices)
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getVoiceById(
+  id: string,
+  extraVoices: VoiceProfile[] = []
+): VoiceProfile {
+  return (
+    extraVoices.find((v) => v.id === id) ??
+    VOICES.find((v) => v.id === id) ??
+    VOICES[0]
+  );
 }
 
 export function getToneById(id: string): TonePreset {

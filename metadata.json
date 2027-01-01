@@ -1,6 +1,6 @@
 {
   "name": "آوانگار — استودیو نریشن فارسی",
   "description": "سیستم هوشمند تبدیل متن به گفتار فارسی با قابلیت انتخاب انواع صدا، لحن نریشن و گفت‌وگوی دو نفره.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

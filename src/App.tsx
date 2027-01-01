@@ -3,7 +3,10 @@ import {
   AlertCircle,
   AudioLines,
   Loader2,
+  Moon,
   Plus,
+  Scissors,
+  Sun,
   Trash2,
   Volume2,
   X,
@@ -14,10 +17,13 @@ import {
   SAMPLE_SCRIPTS,
   getToneById,
   getVoiceById,
+  loadCustomVoices,
+  saveCustomVoices,
   type EngineQuality,
   type ExpressivenessLevel,
   type NarrationMode,
   type SpeakingPace,
+  type VoiceProfile,
 } from "./data/catalog.ts";
 import {
   analyzeAudioWaveform,
@@ -28,12 +34,23 @@ import {
   saveArchiveRecord,
   type NarrationRecord,
 } from "./utils/audio.ts";
+import {
+  HARD_TEXT_LIMIT,
+  SAFE_SPLIT_LIMIT,
+  analyzeAndSplitPersianText,
+  analyzeDialogueSplit,
+  type DialogueSplitChunk,
+  type SplitTextChunk,
+} from "./utils/textSplitter.ts";
 import { WaveformPlayer } from "./components/WaveformPlayer.tsx";
 import { VoiceToneInspector } from "./components/VoiceToneInspector.tsx";
 import { VoiceLibraryView } from "./components/VoiceLibraryView.tsx";
 import { ArchiveView } from "./components/ArchiveView.tsx";
+import { CustomVoiceModal } from "./components/CustomVoiceModal.tsx";
+import { TextSplitGuide } from "./components/TextSplitGuide.tsx";
 
 type AppTab = "studio" | "voices" | "archive";
+type ThemeMode = "light" | "dark";
 
 interface DialogueTurn {
   id: string;
@@ -41,13 +58,28 @@ interface DialogueTurn {
   text: string;
 }
 
-const MAX_TEXT_CHARS = 4000;
+const THEME_STORAGE_KEY = "avanegar_theme";
 
 function createTurnId(): string {
   return `turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function getInitialTheme(): ThemeMode {
+  if (typeof window === "undefined") return "light";
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === "dark" || saved === "light") return saved;
+    if (window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
+      return "dark";
+    }
+  } catch {
+    // Ignore storage access failures
+  }
+  return "light";
+}
+
 export default function App() {
+  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [activeTab, setActiveTab] = useState<AppTab>("studio");
   const [mode, setMode] = useState<NarrationMode>("single");
 
@@ -62,6 +94,30 @@ export default function App() {
       text: t.text,
     }))
   );
+
+  // Long-text split queue state (preserves full original text when user loads a part)
+  const [queuedOriginalSingle, setQueuedOriginalSingle] = useState<string | null>(
+    null
+  );
+  const [queuedSingleChunks, setQueuedSingleChunks] = useState<SplitTextChunk[]>(
+    []
+  );
+  const [queuedOriginalDialogue, setQueuedOriginalDialogue] = useState<
+    DialogueTurn[] | null
+  >(null);
+  const [queuedDialogueChunks, setQueuedDialogueChunks] = useState<
+    DialogueSplitChunk[]
+  >([]);
+  const [activeChunkIndex, setActiveChunkIndex] = useState<number | null>(null);
+  const [showManualSplitGuide, setShowManualSplitGuide] =
+    useState<boolean>(false);
+
+  // Custom voice profiles (Voice Design from user recordings)
+  const [customVoices, setCustomVoices] = useState<VoiceProfile[]>(() =>
+    loadCustomVoices()
+  );
+  const [isCustomVoiceModalOpen, setIsCustomVoiceModalOpen] =
+    useState<boolean>(false);
 
   // Voice & tone configuration
   const [selectedVoiceId, setSelectedVoiceId] = useState<string>("farhad");
@@ -85,17 +141,41 @@ export default function App() {
   // Shared preview / archive audio playback management
   const auxAudioRef = useRef<HTMLAudioElement | null>(null);
   const auxAudioUrlRef = useRef<string | null>(null);
-  const previewClientCacheRef = useRef<Map<string, { audioBase64: string; mimeType: string }>>(
-    new Map()
-  );
-  const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
-  const [loadingPreviewVoiceId, setLoadingPreviewVoiceId] = useState<string | null>(
+  const previewClientCacheRef = useRef<
+    Map<string, { audioBase64: string; mimeType: string }>
+  >(new Map());
+  const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(
     null
   );
+  const [loadingPreviewVoiceId, setLoadingPreviewVoiceId] = useState<
+    string | null
+  >(null);
   const [playingArchiveId, setPlayingArchiveId] = useState<string | null>(null);
   const [mainPlayerStopSignal, setMainPlayerStopSignal] = useState<number>(0);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Sync light/dark theme class and meta theme-color
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === "dark") {
+      root.classList.add("dark");
+    } else {
+      root.classList.remove("dark");
+    }
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage failures
+    }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute(
+        "content",
+        theme === "dark" ? "#0B0D10" : "#F7F7F5"
+      );
+    }
+  }, [theme]);
 
   useEffect(() => {
     loadArchiveRecords().then((records) => {
@@ -124,11 +204,7 @@ export default function App() {
   }, [stopAuxAudio]);
 
   const playAuxBase64 = useCallback(
-    (
-      base64: string,
-      mimeType: string,
-      onEnded: () => void
-    ) => {
+    (base64: string, mimeType: string, onEnded: () => void) => {
       stopAuxAudio();
       setMainPlayerStopSignal((n) => n + 1);
       const blob = base64ToBlob(base64, mimeType);
@@ -152,15 +228,48 @@ export default function App() {
     [stopAuxAudio]
   );
 
+  const handleSaveCustomVoice = useCallback((newVoice: VoiceProfile) => {
+    setCustomVoices((prev) => {
+      const updated = [newVoice, ...prev];
+      saveCustomVoices(updated);
+      return updated;
+    });
+    setSelectedVoiceId(newVoice.id);
+    if (newVoice.recommendedPace) {
+      setPace(newVoice.recommendedPace);
+    }
+    setErrorMsg(null);
+  }, []);
+
+  const handleDeleteCustomVoice = useCallback(
+    (id: string) => {
+      setCustomVoices((prev) => {
+        const updated = prev.filter((v) => v.id !== id);
+        saveCustomVoices(updated);
+        return updated;
+      });
+      if (selectedVoiceId === id) {
+        setSelectedVoiceId("farhad");
+      }
+      if (selectedVoiceBId === id) {
+        setSelectedVoiceBId("negar");
+      }
+      if (previewingVoiceId === id) {
+        stopAuxAudio();
+      }
+    },
+    [previewingVoiceId, selectedVoiceBId, selectedVoiceId, stopAuxAudio]
+  );
+
   const handlePreviewVoice = useCallback(
     async (voiceId: string) => {
-      // Toggle stop if already playing this voice
       if (previewingVoiceId === voiceId) {
         stopAuxAudio();
         return;
       }
 
       setErrorMsg(null);
+      const customVoice = customVoices.find((v) => v.id === voiceId) ?? null;
       const cacheKey = `${voiceId}:${selectedToneId}`;
       const cached = previewClientCacheRef.current.get(cacheKey);
       if (cached) {
@@ -180,6 +289,7 @@ export default function App() {
           body: JSON.stringify({
             voiceId,
             toneId: selectedToneId,
+            customVoice,
           }),
         });
         const data = await res.json();
@@ -208,7 +318,13 @@ export default function App() {
         setLoadingPreviewVoiceId(null);
       }
     },
-    [playAuxBase64, previewingVoiceId, selectedToneId, stopAuxAudio]
+    [
+      customVoices,
+      playAuxBase64,
+      previewingVoiceId,
+      selectedToneId,
+      stopAuxAudio,
+    ]
   );
 
   const handleToggleArchivePlay = useCallback(
@@ -225,13 +341,24 @@ export default function App() {
     [playAuxBase64, playingArchiveId, stopAuxAudio]
   );
 
+  const clearSplitQueue = useCallback(() => {
+    setQueuedOriginalSingle(null);
+    setQueuedSingleChunks([]);
+    setQueuedOriginalDialogue(null);
+    setQueuedDialogueChunks([]);
+    setActiveChunkIndex(null);
+    setShowManualSplitGuide(false);
+  }, []);
+
   const handleGenerate = async () => {
     setErrorMsg(null);
     stopAuxAudio();
     setMainPlayerStopSignal((n) => n + 1);
 
-    const voiceA = getVoiceById(selectedVoiceId);
-    const voiceB = getVoiceById(selectedVoiceBId);
+    const voiceA = getVoiceById(selectedVoiceId, customVoices);
+    const voiceB = getVoiceById(selectedVoiceBId, customVoices);
+    const customVoiceA = voiceA.isCustom ? voiceA : null;
+    const customVoiceB = voiceB.isCustom ? voiceB : null;
     const tone = getToneById(selectedToneId);
     const paceLabel =
       PACE_OPTIONS.find((p) => p.id === pace)?.labelFa ?? "طبیعی";
@@ -242,10 +369,13 @@ export default function App() {
         setErrorMsg("لطفاً ابتدا متن فارسی نریشن را وارد کنید.");
         return;
       }
-      if (trimmed.length > MAX_TEXT_CHARS) {
+      if (trimmed.length > HARD_TEXT_LIMIT) {
         setErrorMsg(
-          `طول متن بیش از حد مجاز (${MAX_TEXT_CHARS.toLocaleString("fa-IR")} کاراکتر) است.`
+          `طول متن بیش از سقف مجاز (${HARD_TEXT_LIMIT.toLocaleString("fa-IR")} کاراکتر) است. از راهنمای تقسیم متن در زیر ویرایشگر استفاده کنید و بخش‌ها را یکی‌یکی تولید نمایید.`
         );
+        document
+          .getElementById("text-split-guide")
+          ?.scrollIntoView({ behavior: "smooth", block: "center" });
         return;
       }
     } else {
@@ -254,11 +384,17 @@ export default function App() {
         setErrorMsg("لطفاً حداقل یک خط دیالوگ برای ساخت گفت‌وگو وارد کنید.");
         return;
       }
-      const totalChars = validTurns.reduce((sum, t) => sum + t.text.trim().length, 0);
-      if (totalChars > MAX_TEXT_CHARS) {
+      const totalChars = validTurns.reduce(
+        (sum, t) => sum + t.text.trim().length,
+        0
+      );
+      if (totalChars > HARD_TEXT_LIMIT) {
         setErrorMsg(
-          `مجموع طول دیالوگ‌ها بیش از حد مجاز (${MAX_TEXT_CHARS.toLocaleString("fa-IR")} کاراکتر) است.`
+          `مجموع طول دیالوگ‌ها بیش از سقف مجاز (${HARD_TEXT_LIMIT.toLocaleString("fa-IR")} کاراکتر) است. از راهنمای تقسیم متن برای جداسازی دیالوگ‌ها استفاده کنید.`
         );
+        document
+          .getElementById("text-split-guide")
+          ?.scrollIntoView({ behavior: "smooth", block: "center" });
         return;
       }
     }
@@ -271,6 +407,7 @@ export default function App() {
               mode: "single",
               text: scriptText.trim(),
               voiceId: selectedVoiceId,
+              customVoice: customVoiceA,
               toneId: selectedToneId,
               pace,
               intensity,
@@ -284,6 +421,8 @@ export default function App() {
                 .map((t) => ({ speaker: t.speaker, text: t.text.trim() })),
               voiceAId: selectedVoiceId,
               voiceBId: selectedVoiceBId,
+              customVoiceA,
+              customVoiceB,
               toneId: selectedToneId,
               pace,
               intensity,
@@ -303,7 +442,10 @@ export default function App() {
 
       const audioBase64: string = data.audioBase64;
       const mimeType: string = data.mimeType || "audio/wav";
-      const { durationSec, peaks } = await analyzeAudioWaveform(audioBase64, 72);
+      const { durationSec, peaks } = await analyzeAudioWaveform(
+        audioBase64,
+        72
+      );
 
       const fullText =
         mode === "single"
@@ -316,11 +458,16 @@ export default function App() {
               )
               .join("\n");
 
+      const chunkPrefix =
+        activeChunkIndex !== null
+          ? `[بخش ${activeChunkIndex.toLocaleString("fa-IR")}] `
+          : "";
+
       const newRecord: NarrationRecord = {
         id: `nar-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         createdAt: Date.now(),
         mode,
-        textPreview: fullText.slice(0, 180),
+        textPreview: `${chunkPrefix}${fullText.slice(0, 170)}`,
         fullText,
         turns:
           mode === "dialogue"
@@ -360,6 +507,7 @@ export default function App() {
   const handleNewProject = () => {
     stopAuxAudio();
     setErrorMsg(null);
+    clearSplitQueue();
     setActiveTab("studio");
     if (mode === "single") {
       setScriptText("");
@@ -378,6 +526,7 @@ export default function App() {
     const sample = SAMPLE_SCRIPTS.find((s) => s.id === sampleId);
     if (!sample) return;
     setErrorMsg(null);
+    clearSplitQueue();
     setScriptText(sample.textFa);
     setSelectedVoiceId(sample.recommendedVoiceId);
     setSelectedToneId(sample.recommendedToneId);
@@ -387,6 +536,7 @@ export default function App() {
     const sample = DIALOGUE_SAMPLES.find((s) => s.id === sampleId);
     if (!sample) return;
     setErrorMsg(null);
+    clearSplitQueue();
     setSelectedVoiceId(sample.voiceAId);
     setSelectedVoiceBId(sample.voiceBId);
     setSelectedToneId(sample.toneId);
@@ -402,7 +552,9 @@ export default function App() {
   const handleInsertCue = (cue: string) => {
     const el = textareaRef.current;
     if (!el) {
-      setScriptText((prev) => `${prev}${prev.endsWith(" ") || !prev ? "" : " "}${cue} `);
+      setScriptText(
+        (prev) => `${prev}${prev.endsWith(" ") || !prev ? "" : " "}${cue} `
+      );
       return;
     }
     const start = el.selectionStart ?? scriptText.length;
@@ -423,13 +575,18 @@ export default function App() {
 
   const handleLoadRecordIntoStudio = (record: NarrationRecord) => {
     stopAuxAudio();
+    clearSplitQueue();
     setMode(record.mode);
     setSelectedVoiceId(record.voiceId);
     if (record.voiceBId) {
       setSelectedVoiceBId(record.voiceBId);
     }
     setSelectedToneId(record.toneId);
-    if (record.mode === "dialogue" && record.turns && record.turns.length > 0) {
+    if (
+      record.mode === "dialogue" &&
+      record.turns &&
+      record.turns.length > 0
+    ) {
       setDialogueTurns(
         record.turns.map((t) => ({
           id: createTurnId(),
@@ -456,12 +613,12 @@ export default function App() {
   };
 
   const activeVoice = useMemo(
-    () => getVoiceById(selectedVoiceId),
-    [selectedVoiceId]
+    () => getVoiceById(selectedVoiceId, customVoices),
+    [selectedVoiceId, customVoices]
   );
   const activeVoiceB = useMemo(
-    () => getVoiceById(selectedVoiceBId),
-    [selectedVoiceBId]
+    () => getVoiceById(selectedVoiceBId, customVoices),
+    [selectedVoiceBId, customVoices]
   );
   const activeTone = useMemo(
     () => getToneById(selectedToneId),
@@ -482,16 +639,90 @@ export default function App() {
     .filter(Boolean).length;
   const estimatedSec = estimateReadingSeconds(combinedTextForMetrics);
 
+  const isOverLimit = charCount > HARD_TEXT_LIMIT;
+
+  // Live split analysis when text exceeds safe/hard limit or user requests guide
+  const liveSingleChunks = useMemo(() => {
+    if (mode !== "single") return [];
+    if (queuedSingleChunks.length > 1) return queuedSingleChunks;
+    if (charCount > HARD_TEXT_LIMIT || showManualSplitGuide) {
+      return analyzeAndSplitPersianText(scriptText, SAFE_SPLIT_LIMIT);
+    }
+    return [];
+  }, [charCount, mode, queuedSingleChunks, scriptText, showManualSplitGuide]);
+
+  const liveDialogueChunks = useMemo(() => {
+    if (mode !== "dialogue") return [];
+    if (queuedDialogueChunks.length > 1) return queuedDialogueChunks;
+    if (charCount > HARD_TEXT_LIMIT || showManualSplitGuide) {
+      return analyzeDialogueSplit(dialogueTurns, SAFE_SPLIT_LIMIT);
+    }
+    return [];
+  }, [charCount, dialogueTurns, mode, queuedDialogueChunks, showManualSplitGuide]);
+
+  const isInSplitQueue =
+    mode === "single"
+      ? queuedOriginalSingle !== null && queuedSingleChunks.length > 1
+      : queuedOriginalDialogue !== null && queuedDialogueChunks.length > 1;
+
+  const shouldShowSplitGuide =
+    isInSplitQueue ||
+    isOverLimit ||
+    (showManualSplitGuide &&
+      (mode === "single"
+        ? liveSingleChunks.length > 1
+        : liveDialogueChunks.length > 1));
+
+  const handleLoadSingleChunk = (chunk: SplitTextChunk) => {
+    if (queuedOriginalSingle === null) {
+      setQueuedOriginalSingle(scriptText);
+      setQueuedSingleChunks(liveSingleChunks);
+    }
+    setActiveChunkIndex(chunk.index);
+    setScriptText(chunk.text);
+    setErrorMsg(null);
+  };
+
+  const handleLoadDialogueChunk = (chunk: DialogueSplitChunk) => {
+    if (queuedOriginalDialogue === null) {
+      setQueuedOriginalDialogue(dialogueTurns);
+      setQueuedDialogueChunks(liveDialogueChunks);
+    }
+    setActiveChunkIndex(chunk.index);
+    setDialogueTurns(
+      chunk.turns.map((t) => ({
+        id: createTurnId(),
+        speaker: t.speaker,
+        text: t.text,
+      }))
+    );
+    setErrorMsg(null);
+  };
+
+  const handleRestoreOriginalText = () => {
+    if (mode === "single" && queuedOriginalSingle !== null) {
+      setScriptText(queuedOriginalSingle);
+      setQueuedOriginalSingle(null);
+      setQueuedSingleChunks([]);
+      setActiveChunkIndex(null);
+    } else if (mode === "dialogue" && queuedOriginalDialogue !== null) {
+      setDialogueTurns(queuedOriginalDialogue);
+      setQueuedOriginalDialogue(null);
+      setQueuedDialogueChunks([]);
+      setActiveChunkIndex(null);
+    }
+  };
+
   return (
-    <div className="min-h-screen flex flex-col bg-[#F7F7F5] text-zinc-900">
-      {/* Top Navigation Bar — Strict 3-Zone Contract */}
-      <header className="bg-white border-b border-zinc-200">
-        <div className="max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
+    <div className="min-h-screen flex flex-col bg-[#F7F7F5] dark:bg-[#0B0D10] text-zinc-900 dark:text-zinc-100 transition-colors duration-200">
+      {/* Top Navigation Bar — Clean 3-Zone Contract */}
+      <header className="bg-white dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800 transition-colors duration-200">
+        <div className="max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-6 sm:gap-8">
           {/* Zone 1: Single-element Brand Wordmark */}
           <button
             type="button"
             onClick={() => setActiveTab("studio")}
-            className="text-lg font-bold tracking-tight text-zinc-950 whitespace-nowrap shrink-0 cursor-pointer"
+            className="text-lg font-bold tracking-tight text-zinc-950 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
             آوانگار
           </button>
@@ -520,15 +751,15 @@ export default function App() {
                   onClick={() => setActiveTab(item.id as AppTab)}
                   className={`relative py-5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     isActive
-                      ? "text-zinc-950"
-                      : "text-zinc-500 hover:text-zinc-900"
+                      ? "text-zinc-950 dark:text-white"
+                      : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
                   }`}
                 >
                   {item.label}
                   {isActive && (
                     <span
                       aria-hidden="true"
-                      className="absolute inset-x-0 bottom-0 h-[2px] bg-blue-700"
+                      className="absolute inset-x-0 bottom-0 h-[2px] bg-blue-700 dark:bg-blue-500"
                     />
                   )}
                 </button>
@@ -536,12 +767,30 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: 1 Primary Action */}
-          <div className="shrink-0">
+          {/* Zone 3: Primary Action + Theme Toggle */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                setTheme((prev) => (prev === "dark" ? "light" : "dark"))
+              }
+              aria-label={
+                theme === "dark" ? "تغییر به تم روز" : "تغییر به تم شب"
+              }
+              title={theme === "dark" ? "تم روز" : "تم شب"}
+              className="inline-flex items-center justify-center w-9 h-9 rounded-lg text-zinc-600 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors cursor-pointer shrink-0"
+            >
+              {theme === "dark" ? (
+                <Sun className="w-4 h-4" />
+              ) : (
+                <Moon className="w-4 h-4" />
+              )}
+            </button>
+
             <button
               type="button"
               onClick={handleNewProject}
-              className="px-4 py-2 text-xs font-medium text-zinc-900 bg-zinc-100 hover:bg-zinc-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="hidden sm:inline-flex px-4 py-2 text-xs font-medium text-zinc-900 dark:text-zinc-100 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               پروژه جدید
             </button>
@@ -554,17 +803,17 @@ export default function App() {
         {errorMsg && (
           <div
             role="alert"
-            className="mb-5 px-4 py-3 rounded-xl bg-red-50 border border-red-200 flex items-start justify-between gap-3 text-xs text-red-800"
+            className="mb-5 px-4 py-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/70 flex items-start justify-between gap-3 text-xs text-red-800 dark:text-red-200"
           >
             <div className="flex items-start gap-2.5 leading-6">
-              <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-1" />
+              <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-1" />
               <span>{errorMsg}</span>
             </div>
             <button
               type="button"
               onClick={() => setErrorMsg(null)}
               aria-label="بستن پیام خطا"
-              className="text-red-500 hover:text-red-700 cursor-pointer shrink-0 mt-0.5"
+              className="text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-200 cursor-pointer shrink-0 mt-0.5"
             >
               <X className="w-4 h-4" />
             </button>
@@ -576,19 +825,19 @@ export default function App() {
             {/* Compact Editorial Heading */}
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
               <div>
-                <h1 className="text-xl sm:text-2xl font-bold text-zinc-950 text-balance">
+                <h1 className="text-xl sm:text-2xl font-bold text-zinc-950 dark:text-white text-balance">
                   تبدیل متن فارسی به نریشن صوتی
                 </h1>
-                <p className="text-sm text-zinc-600 mt-1">
-                  متن خود را بنویسید، صدای گوینده و لحن اجرا را تنظیم کنید و فایل صوتی استودیویی تحویل بگیرید.
+                <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">
+                  متن خود را بنویسید، صدای گوینده یا الگوی صدای خودتان را تنظیم کنید و فایل صوتی استودیویی تحویل بگیرید.
                 </p>
               </div>
 
-              {/* Narration Mode Switch (Workspace toolbar, outside header) */}
+              {/* Narration Mode Switch */}
               <div
                 role="tablist"
                 aria-label="حالت نریشن"
-                className="inline-flex items-center gap-0.5 p-1 bg-zinc-200/70 rounded-lg self-start sm:self-auto"
+                className="inline-flex items-center gap-0.5 p-1 bg-zinc-200/70 dark:bg-zinc-800 rounded-lg self-start sm:self-auto"
               >
                 <button
                   type="button"
@@ -600,8 +849,8 @@ export default function App() {
                   }}
                   className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     mode === "single"
-                      ? "bg-white text-zinc-900 shadow-xs"
-                      : "text-zinc-600 hover:text-zinc-900"
+                      ? "bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 shadow-xs"
+                      : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
                   }`}
                 >
                   نریشن تک‌گوینده
@@ -616,8 +865,8 @@ export default function App() {
                   }}
                   className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     mode === "dialogue"
-                      ? "bg-white text-zinc-900 shadow-xs"
-                      : "text-zinc-600 hover:text-zinc-900"
+                      ? "bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 shadow-xs"
+                      : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
                   }`}
                 >
                   گفت‌وگوی دو نفره
@@ -626,14 +875,14 @@ export default function App() {
             </div>
 
             {/* Unified Single-Elevation Studio Surface */}
-            <div className="bg-white border border-zinc-200 rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 lg:divide-x lg:divide-x-reverse lg:divide-zinc-200">
-              {/* Primary Column: Script Composer + Action Bar + Waveform Player */}
+            <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 lg:divide-x lg:divide-x-reverse lg:divide-zinc-200 dark:lg:divide-zinc-800 transition-colors duration-200">
+              {/* Primary Column: Script Composer + Split Guide + Action Bar + Waveform Player */}
               <div className="lg:col-span-7 flex flex-col justify-between min-w-0">
                 <div>
                   {/* Sample Scripts Quick Bar */}
-                  <div className="px-6 py-3.5 border-b border-zinc-100 flex flex-wrap items-center justify-between gap-2 bg-zinc-50/40">
+                  <div className="px-6 py-3.5 border-b border-zinc-100 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 bg-zinc-50/40 dark:bg-zinc-950/30">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
-                      <span className="text-zinc-500 font-medium">
+                      <span className="text-zinc-500 dark:text-zinc-400 font-medium">
                         متن‌های آماده:
                       </span>
                       {mode === "single"
@@ -642,7 +891,7 @@ export default function App() {
                               key={sample.id}
                               type="button"
                               onClick={() => handleLoadSample(sample.id)}
-                              className="text-zinc-700 hover:text-blue-700 transition-colors underline-offset-4 hover:underline whitespace-nowrap cursor-pointer"
+                              className="text-zinc-700 dark:text-zinc-300 hover:text-blue-700 dark:hover:text-blue-400 transition-colors underline-offset-4 hover:underline whitespace-nowrap cursor-pointer"
                             >
                               {sample.labelFa}
                             </button>
@@ -654,7 +903,7 @@ export default function App() {
                               onClick={() =>
                                 handleLoadDialogueSample(sample.id)
                               }
-                              className="text-zinc-700 hover:text-blue-700 transition-colors underline-offset-4 hover:underline whitespace-nowrap cursor-pointer"
+                              className="text-zinc-700 dark:text-zinc-300 hover:text-blue-700 dark:hover:text-blue-400 transition-colors underline-offset-4 hover:underline whitespace-nowrap cursor-pointer"
                             >
                               {sample.labelFa}
                             </button>
@@ -664,8 +913,11 @@ export default function App() {
                     {mode === "single" && scriptText.length > 0 && (
                       <button
                         type="button"
-                        onClick={() => setScriptText("")}
-                        className="text-xs text-zinc-400 hover:text-zinc-700 transition-colors whitespace-nowrap cursor-pointer"
+                        onClick={() => {
+                          clearSplitQueue();
+                          setScriptText("");
+                        }}
+                        className="text-xs text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors whitespace-nowrap cursor-pointer"
                       >
                         پاک کردن متن
                       </button>
@@ -682,41 +934,63 @@ export default function App() {
                         ref={textareaRef}
                         id="narration-script"
                         rows={10}
-                        maxLength={MAX_TEXT_CHARS}
                         value={scriptText}
-                        onChange={(e) => setScriptText(e.target.value)}
-                        placeholder="متن فارسی خود را اینجا بنویسید یا از نمونه‌های بالا انتخاب کنید..."
-                        className="w-full min-h-[260px] resize-y text-[16px] leading-9 text-zinc-900 placeholder:text-zinc-400 bg-transparent focus:outline-none"
+                        onChange={(e) => {
+                          setScriptText(e.target.value);
+                          if (!isInSplitQueue) {
+                            setShowManualSplitGuide(false);
+                          }
+                        }}
+                        placeholder="متن فارسی خود را اینجا بنویسید یا بچسبانید (اگر خیلی طولانی باشد، دقیقاً نقطه تقسیم آن نمایش داده می‌شود)..."
+                        className="w-full min-h-[260px] resize-y text-[16px] leading-9 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 bg-transparent focus:outline-none"
                       />
 
                       {/* Subtle studio cue helper + live text metrics */}
-                      <div className="mt-4 pt-4 border-t border-zinc-100 flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-500">
+                      <div className="mt-4 pt-4 border-t border-zinc-100 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-500 dark:text-zinc-400">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-zinc-400">درج مکث و بیان:</span>
+                          <span className="text-zinc-400 dark:text-zinc-500">
+                            درج مکث و بیان:
+                          </span>
                           <button
                             type="button"
                             onClick={() => handleInsertCue("...")}
-                            className="px-2 py-1 text-zinc-600 bg-zinc-100 hover:bg-zinc-200 rounded transition-colors cursor-pointer whitespace-nowrap"
+                            className="px-2 py-1 text-zinc-600 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded transition-colors cursor-pointer whitespace-nowrap"
                           >
                             مکث کوتاه (...)
                           </button>
                           <button
                             type="button"
                             onClick={() => handleInsertCue("<breath>")}
-                            className="px-2 py-1 text-zinc-600 bg-zinc-100 hover:bg-zinc-200 rounded transition-colors cursor-pointer whitespace-nowrap"
+                            className="px-2 py-1 text-zinc-600 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded transition-colors cursor-pointer whitespace-nowrap"
                           >
                             نفس طبیعی
                           </button>
+                          {charCount > 2400 && !isOverLimit && !isInSplitQueue && (
+                            <button
+                              type="button"
+                              onClick={() => setShowManualSplitGuide((v) => !v)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-950/60 rounded transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <Scissors className="w-3 h-3" />
+                              <span>راهنمای تقسیم</span>
+                            </button>
+                          )}
                         </div>
 
-                        <div className="flex items-center gap-2 tabular-nums">
+                        <div className="flex flex-wrap items-center gap-2 tabular-nums">
                           <span>
                             {wordCount.toLocaleString("fa-IR")} واژه
                           </span>
                           <span aria-hidden="true">·</span>
-                          <span>
+                          <span
+                            className={
+                              isOverLimit
+                                ? "text-amber-700 dark:text-amber-400 font-semibold"
+                                : ""
+                            }
+                          >
                             {charCount.toLocaleString("fa-IR")} /{" "}
-                            {MAX_TEXT_CHARS.toLocaleString("fa-IR")} کاراکتر
+                            {HARD_TEXT_LIMIT.toLocaleString("fa-IR")} کاراکتر
                           </span>
                           {estimatedSec > 0 && (
                             <>
@@ -738,7 +1012,7 @@ export default function App() {
                           return (
                             <div
                               key={turn.id}
-                              className="flex items-start gap-3 pb-3 border-b border-zinc-100 last:border-b-0 last:pb-0"
+                              className="flex items-start gap-3 pb-3 border-b border-zinc-100 dark:border-zinc-800 last:border-b-0 last:pb-0"
                             >
                               <button
                                 type="button"
@@ -758,8 +1032,8 @@ export default function App() {
                                 title="برای تغییر گوینده کلیک کنید"
                                 className={`mt-1 px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                                   isSpeakerA
-                                    ? "bg-blue-50 text-blue-800 hover:bg-blue-100"
-                                    : "bg-zinc-100 text-zinc-800 hover:bg-zinc-200"
+                                    ? "bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 hover:bg-blue-100 dark:hover:bg-blue-950/80"
+                                    : "bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-700"
                                 }`}
                               >
                                 {isSpeakerA
@@ -785,7 +1059,7 @@ export default function App() {
                                     ? activeVoice.nameFa
                                     : activeVoiceB.nameFa
                                 }...`}
-                                className="flex-1 text-sm leading-7 text-zinc-900 placeholder:text-zinc-400 bg-zinc-50 border border-zinc-200 rounded-lg px-3 py-2 focus:bg-white focus:border-blue-700 focus:outline-none resize-none"
+                                className="flex-1 text-sm leading-7 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-lg px-3 py-2 focus:bg-white dark:focus:bg-zinc-900 focus:border-blue-700 dark:focus:border-blue-500 focus:outline-none resize-none"
                               />
 
                               {dialogueTurns.length > 1 && (
@@ -797,7 +1071,7 @@ export default function App() {
                                       prev.filter((item) => item.id !== turn.id)
                                     )
                                   }
-                                  className="mt-1.5 p-1.5 text-zinc-400 hover:text-red-600 rounded transition-colors cursor-pointer shrink-0"
+                                  className="mt-1.5 p-1.5 text-zinc-400 hover:text-red-600 dark:hover:text-red-400 rounded transition-colors cursor-pointer shrink-0"
                                 >
                                   <Trash2 className="w-4 h-4" />
                                 </button>
@@ -807,7 +1081,7 @@ export default function App() {
                         })}
                       </div>
 
-                      <div className="pt-3 border-t border-zinc-100 flex flex-wrap items-center justify-between gap-3">
+                      <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
                         <button
                           type="button"
                           onClick={() =>
@@ -825,34 +1099,57 @@ export default function App() {
                             })
                           }
                           disabled={dialogueTurns.length >= 16}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-700 bg-zinc-100 hover:bg-zinc-200 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                         >
                           <Plus className="w-3.5 h-3.5" />
                           <span>افزودن خط دیالوگ</span>
                         </button>
 
-                        <div className="flex items-center gap-2 text-xs text-zinc-500 tabular-nums">
+                        <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
                           <span>
                             {wordCount.toLocaleString("fa-IR")} واژه
                           </span>
                           <span aria-hidden="true">·</span>
-                          <span>
+                          <span
+                            className={
+                              isOverLimit
+                                ? "text-amber-700 dark:text-amber-400 font-semibold"
+                                : ""
+                            }
+                          >
                             {charCount.toLocaleString("fa-IR")} /{" "}
-                            {MAX_TEXT_CHARS.toLocaleString("fa-IR")} کاراکتر
+                            {HARD_TEXT_LIMIT.toLocaleString("fa-IR")} کاراکتر
                           </span>
                         </div>
                       </div>
                     </div>
                   )}
 
+                  {/* Smart Long-Text Split Guide (appears automatically if > 4000 chars or queued) */}
+                  {shouldShowSplitGuide && (
+                    <TextSplitGuide
+                      mode={mode}
+                      totalChars={charCount}
+                      maxLimit={HARD_TEXT_LIMIT}
+                      singleChunks={liveSingleChunks}
+                      dialogueChunks={liveDialogueChunks}
+                      isQueuedView={isInSplitQueue}
+                      activeChunkIndex={activeChunkIndex}
+                      onLoadSingleChunk={handleLoadSingleChunk}
+                      onLoadDialogueChunk={handleLoadDialogueChunk}
+                      onRestoreOriginal={handleRestoreOriginalText}
+                      onDismiss={() => setShowManualSplitGuide(false)}
+                    />
+                  )}
+
                   {/* Primary Action Strip */}
-                  <div className="px-6 py-4 border-t border-zinc-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+                  <div className="px-6 py-4 border-t border-zinc-100 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
                       <Volume2
-                        className="w-4 h-4 text-zinc-400 shrink-0"
+                        className="w-4 h-4 text-zinc-400 dark:text-zinc-500 shrink-0"
                         aria-hidden="true"
                       />
-                      <span className="font-medium text-zinc-900">
+                      <span className="font-medium text-zinc-900 dark:text-zinc-100">
                         {mode === "dialogue"
                           ? `${activeVoice.nameFa} و ${activeVoiceB.nameFa}`
                           : activeVoice.nameFa}
@@ -867,7 +1164,7 @@ export default function App() {
                       type="button"
                       onClick={handleGenerate}
                       disabled={isGenerating || charCount === 0}
-                      className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:bg-zinc-300 disabled:text-zinc-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-700 focus-visible:outline-offset-2"
+                      className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-700 disabled:bg-zinc-300 dark:disabled:bg-zinc-700 disabled:text-zinc-500 dark:disabled:text-zinc-400 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-700 focus-visible:outline-offset-2"
                     >
                       {isGenerating ? (
                         <>
@@ -877,7 +1174,13 @@ export default function App() {
                       ) : (
                         <>
                           <AudioLines className="w-4 h-4" />
-                          <span>تولید نریشن صوتی</span>
+                          <span>
+                            {isOverLimit
+                              ? "ابتدا متن را تقسیم کنید"
+                              : activeChunkIndex !== null
+                              ? `تولید صوت بخش ${activeChunkIndex.toLocaleString("fa-IR")}`
+                              : "تولید نریشن صوتی"}
+                          </span>
                         </>
                       )}
                     </button>
@@ -894,9 +1197,12 @@ export default function App() {
               </div>
 
               {/* Secondary Column: Voice & Tone Inspector */}
-              <div className="lg:col-span-5 bg-zinc-50/40 min-w-0">
+              <div className="lg:col-span-5 bg-zinc-50/40 dark:bg-zinc-950/35 min-w-0">
                 <VoiceToneInspector
                   mode={mode}
+                  customVoices={customVoices}
+                  onOpenCustomVoiceModal={() => setIsCustomVoiceModalOpen(true)}
+                  onDeleteCustomVoice={handleDeleteCustomVoice}
                   selectedVoiceId={selectedVoiceId}
                   onSelectVoice={setSelectedVoiceId}
                   selectedVoiceBId={selectedVoiceBId}
@@ -922,6 +1228,9 @@ export default function App() {
 
         {activeTab === "voices" && (
           <VoiceLibraryView
+            customVoices={customVoices}
+            onOpenCustomVoiceModal={() => setIsCustomVoiceModalOpen(true)}
+            onDeleteCustomVoice={handleDeleteCustomVoice}
             selectedVoiceId={selectedVoiceId}
             selectedToneId={selectedToneId}
             onSelectTone={setSelectedToneId}
@@ -948,12 +1257,19 @@ export default function App() {
       </main>
 
       {/* Quiet Editorial Footer */}
-      <footer className="border-t border-zinc-200 bg-white mt-auto">
-        <div className="max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-zinc-500">
+      <footer className="border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 mt-auto transition-colors duration-200">
+        <div className="max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
           <span>آوانگار — استودیو تبدیل متن به گفتار و نریشن فارسی</span>
           <span>خروجی صوتی با کیفیت WAV 24kHz · ذخیره‌سازی محلی در مرورگر</span>
         </div>
       </footer>
+
+      {/* Custom Voice Recording & Analysis Modal */}
+      <CustomVoiceModal
+        isOpen={isCustomVoiceModalOpen}
+        onClose={() => setIsCustomVoiceModalOpen(false)}
+        onSaveVoice={handleSaveCustomVoice}
+      />
     </div>
   );
 }

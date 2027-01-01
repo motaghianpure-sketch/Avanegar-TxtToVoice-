@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-sans: "Vazirmatn", system-ui, -apple-system, sans-serif;
@@ -9,12 +10,22 @@
   html {
     font-family: var(--font-sans);
     font-feature-settings: "tnum" off;
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
   }
 
   body {
     background-color: #f7f7f5;
     color: #18181b;
     overflow-x: hidden;
+  }
+
+  html.dark body {
+    background-color: #0b0d10;
+    color: #f4f4f5;
   }
 
   button,
@@ -47,6 +58,14 @@
 
 ::-webkit-scrollbar-thumb:hover {
   background: #a1a1aa;
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: #3f3f46;
+}
+
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: #52525b;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -9,11 +9,23 @@ import {
   getVoiceById,
   type EngineQuality,
   type ExpressivenessLevel,
+  type GeminiVoiceName,
   type SpeakingPace,
+  type VoiceProfile,
 } from "./src/data/catalog.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// Shared Gemini client for multimodal voice analysis
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: {
+    headers: {
+      "User-Agent": "aistudio-build",
+    },
+  },
+});
 
 // Dedicated module-scope audioAi client using v1beta as required by Gemini 3.8 TTS models
 const audioAi = new GoogleGenAI({
@@ -29,6 +41,84 @@ const audioAi = new GoogleGenAI({
 const MAX_TEXT_LENGTH = 4000;
 const MAX_CUSTOM_DIRECTION = 300;
 const MAX_DIALOGUE_TURNS = 16;
+const MAX_VOICE_SAMPLE_BASE64 = 12 * 1024 * 1024; // ~9MB raw audio
+
+const ALLOWED_GEMINI_VOICES: GeminiVoiceName[] = [
+  "Kore",
+  "Zephyr",
+  "Puck",
+  "Charon",
+  "Fenrir",
+];
+
+const ALLOWED_AUDIO_MIMES = new Set([
+  "audio/webm",
+  "audio/wav",
+  "audio/x-wav",
+  "audio/mp3",
+  "audio/mpeg",
+  "audio/ogg",
+  "audio/mp4",
+  "audio/m4a",
+  "audio/aac",
+  "audio/flac",
+]);
+
+function normalizeAudioMime(mime: unknown): string {
+  if (typeof mime !== "string") return "audio/webm";
+  const base = mime.split(";")[0].trim().toLowerCase();
+  if (base === "audio/x-m4a") return "audio/mp4";
+  if (ALLOWED_AUDIO_MIMES.has(base)) return base;
+  return "audio/webm";
+}
+
+function sanitizeCustomVoice(raw: unknown): VoiceProfile | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const personaPrompt =
+    typeof record.personaPrompt === "string"
+      ? record.personaPrompt.trim().slice(0, 600)
+      : "";
+  if (!personaPrompt) return null;
+
+  const geminiVoice = ALLOWED_GEMINI_VOICES.includes(
+    record.geminiVoice as GeminiVoiceName
+  )
+    ? (record.geminiVoice as GeminiVoiceName)
+    : record.gender === "male"
+    ? "Charon"
+    : "Kore";
+
+  const gender = record.gender === "male" ? "male" : "female";
+  const nameFa =
+    typeof record.nameFa === "string" && record.nameFa.trim()
+      ? record.nameFa.trim().slice(0, 40)
+      : "صدای سفارشی";
+
+  return {
+    id:
+      typeof record.id === "string" && record.id.trim()
+        ? record.id.trim().slice(0, 64)
+        : "custom-voice",
+    nameFa,
+    gender,
+    genderLabelFa: gender === "male" ? "صدای مرد" : "صدای زن",
+    geminiVoice,
+    prefersStudioEngine: true,
+    timbreFa:
+      typeof record.timbreFa === "string" && record.timbreFa.trim()
+        ? record.timbreFa.trim().slice(0, 50)
+        : "طراحی‌شده از نمونه صوتی",
+    bestForFa: "نریشن اختصاصی",
+    descriptionFa: "",
+    personaPrompt,
+    previewTextFa:
+      typeof record.previewTextFa === "string" && record.previewTextFa.trim()
+        ? record.previewTextFa.trim().slice(0, 260)
+        : `سلام، من با الگوی صوتی «${nameFa}» آماده خواندن متن‌های فارسی شما هستم.`,
+    isCustom: true,
+  };
+}
 
 // Bounded in-memory cache for voice preview clips (voiceId:toneId -> base64 WAV)
 const previewCache = new Map<string, { audioBase64: string; mimeType: string }>();
@@ -145,18 +235,22 @@ function normalizeEngine(value: unknown): EngineQuality {
 async function generateSingleSpeakerAudio(params: {
   text: string;
   voiceId: string;
+  customVoice?: VoiceProfile | null;
   toneId: string;
   pace: SpeakingPace;
   intensity: ExpressivenessLevel;
   customDirection?: string;
   engine: EngineQuality;
 }): Promise<{ audioBase64: string; mimeType: string; model: string }> {
-  const voice = getVoiceById(params.voiceId);
+  const voice = params.customVoice ?? getVoiceById(params.voiceId);
   const tone = getToneById(params.toneId);
 
   const hasVocalCue = /<(breath|laugh|gasp|sigh)>|\|[^|]+\|/.test(params.text);
   const model =
-    params.engine === "studio" || voice.prefersStudioEngine || hasVocalCue
+    params.customVoice ||
+    params.engine === "studio" ||
+    voice.prefersStudioEngine ||
+    hasVocalCue
       ? "gemini-3.8-flash-tts"
       : "gemini-3.8-flash-lite-tts";
 
@@ -211,13 +305,15 @@ async function generateDialogueAudio(params: {
   turns: Array<{ speaker: "A" | "B"; text: string }>;
   voiceAId: string;
   voiceBId: string;
+  customVoiceA?: VoiceProfile | null;
+  customVoiceB?: VoiceProfile | null;
   toneId: string;
   pace: SpeakingPace;
   intensity: ExpressivenessLevel;
   customDirection?: string;
 }): Promise<{ audioBase64: string; mimeType: string; model: string }> {
-  const voiceA = getVoiceById(params.voiceAId);
-  const voiceB = getVoiceById(params.voiceBId);
+  const voiceA = params.customVoiceA ?? getVoiceById(params.voiceAId);
+  const voiceB = params.customVoiceB ?? getVoiceById(params.voiceBId);
   const tone = getToneById(params.toneId);
 
   const styleA = buildSpeechStyleDirective({
@@ -284,7 +380,136 @@ async function generateDialogueAudio(params: {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: "1mb" }));
+  app.use(express.json({ limit: "15mb" }));
+
+  // Analyze recorded/uploaded user voice sample to build a matching Voice Design persona
+  app.post("/api/voice-profile", async (req, res) => {
+    try {
+      const body = req.body ?? {};
+      const audioBase64 =
+        typeof body.audioBase64 === "string" ? body.audioBase64.trim() : "";
+      const mimeType = normalizeAudioMime(body.mimeType);
+
+      if (!audioBase64) {
+        res.status(400).json({ error: "فایل صوتی نمونه ارسال نشده است." });
+        return;
+      }
+
+      if (audioBase64.length > MAX_VOICE_SAMPLE_BASE64) {
+        res.status(400).json({
+          error: "حجم فایل صوتی نمونه نباید بیشتر از ۹ مگابایت باشد.",
+        });
+        return;
+      }
+
+      const interaction = await withRetry(() =>
+        ai.interactions.create({
+          model: "gemini-helium",
+          system_instruction:
+            "You are a professional voice director and acoustic profiler. Listen closely to the provided voice sample and describe its vocal identity so a text-to-speech engine can design a closely matching custom voice persona. Do NOT transcribe the user's private content unnecessarily—focus on voice characteristics: perceived gender, approximate age register, pitch depth, resonance/timbre (warm, crisp, husky, airy, baritone, bright, calm), speaking cadence/pace, breathiness, articulation clarity, emotional energy, and Persian/regional accent feel if audible.",
+          input: [
+            {
+              type: "audio",
+              mime_type: mimeType,
+              data: audioBase64,
+            },
+            {
+              type: "text",
+              text: "Analyze this speaker's voice characteristics and return a JSON voice design profile matching the schema. Pick the single closest base voice from: Kore (warm/balanced female), Zephyr (bright/energetic female), Puck (warm/conversational young male), Charon (deep/calm baritone male), Fenrir (bold/strong crisp male). Write timbreFa, bestForFa, and summaryFa in natural, concise Persian (Farsi). Write personaPrompt in vivid English suitable as a TTS voice design style prompt (include pitch, timbre, warmth, cadence, articulation, and subtle accent cues, without referencing specific people).",
+            },
+          ],
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: {
+              type: "object",
+              properties: {
+                gender: {
+                  type: "string",
+                  enum: ["female", "male"],
+                },
+                geminiVoice: {
+                  type: "string",
+                  enum: ["Kore", "Zephyr", "Puck", "Charon", "Fenrir"],
+                },
+                timbreFa: {
+                  type: "string",
+                  description: "2-4 word Persian timbre label, e.g. گرم و آرام",
+                },
+                bestForFa: {
+                  type: "string",
+                  description: "Short Persian best use-case description",
+                },
+                recommendedPace: {
+                  type: "string",
+                  enum: ["slow", "normal", "fast"],
+                },
+                summaryFa: {
+                  type: "string",
+                  description: "1-2 concise Persian sentences summarizing the speaker's vocal character",
+                },
+                personaPrompt: {
+                  type: "string",
+                  description: "Detailed English Voice Design description of this speaker's voice characteristics",
+                },
+              },
+              required: [
+                "gender",
+                "geminiVoice",
+                "timbreFa",
+                "bestForFa",
+                "recommendedPace",
+                "summaryFa",
+                "personaPrompt",
+              ],
+            },
+          },
+          store: false,
+        })
+      );
+
+      const rawJson = interaction.output_text?.trim();
+      if (!rawJson) {
+        throw new Error("Empty voice profile response from Gemini.");
+      }
+
+      const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      const gender = parsed.gender === "male" ? "male" : "female";
+      const geminiVoice = ALLOWED_GEMINI_VOICES.includes(
+        parsed.geminiVoice as GeminiVoiceName
+      )
+        ? (parsed.geminiVoice as GeminiVoiceName)
+        : gender === "male"
+        ? "Charon"
+        : "Kore";
+
+      res.json({
+        gender,
+        geminiVoice,
+        timbreFa:
+          typeof parsed.timbreFa === "string" && parsed.timbreFa.trim()
+            ? parsed.timbreFa.trim()
+            : "گرم و طبیعی",
+        bestForFa:
+          typeof parsed.bestForFa === "string" && parsed.bestForFa.trim()
+            ? parsed.bestForFa.trim()
+            : "نریشن اختصاصی و پادکست",
+        recommendedPace: normalizePace(parsed.recommendedPace),
+        summaryFa:
+          typeof parsed.summaryFa === "string" && parsed.summaryFa.trim()
+            ? parsed.summaryFa.trim()
+            : "ویژگی‌های صوتی شما تحلیل و الگوی متناسب آن آماده شد.",
+        personaPrompt:
+          typeof parsed.personaPrompt === "string" && parsed.personaPrompt.trim()
+            ? parsed.personaPrompt.trim()
+            : `${gender} native Persian speaker with natural warm tone and balanced cadence`,
+      });
+    } catch (err) {
+      console.error("[/api/voice-profile] Analysis error:", err);
+      const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.messageFa });
+    }
+  });
 
   app.post("/api/tts", async (req, res) => {
     try {
@@ -306,17 +531,19 @@ async function startServer() {
         }
         if (rawText.length > MAX_TEXT_LENGTH) {
           res.status(400).json({
-            error: `طول متن نمی‌تواند بیش از ${MAX_TEXT_LENGTH} کاراکتر باشد.`,
+            error: `طول متن نمی‌تواند بیش از ${MAX_TEXT_LENGTH} کاراکتر باشد. لطفاً از راهنمای تقسیم متن استفاده کنید.`,
           });
           return;
         }
 
         const voiceId = typeof body.voiceId === "string" ? body.voiceId : "sara";
         const engine = normalizeEngine(body.engine);
+        const customVoice = sanitizeCustomVoice(body.customVoice);
 
         const result = await generateSingleSpeakerAudio({
           text: rawText,
           voiceId,
+          customVoice,
           toneId,
           pace,
           intensity,
@@ -351,18 +578,22 @@ async function startServer() {
 
       if (totalChars > MAX_TEXT_LENGTH) {
         res.status(400).json({
-          error: `مجموع طول دیالوگ‌ها نمی‌تواند بیش از ${MAX_TEXT_LENGTH} کاراکتر باشد.`,
+          error: `مجموع طول دیالوگ‌ها نمی‌تواند بیش از ${MAX_TEXT_LENGTH} کاراکتر باشد. لطفاً از راهنمای تقسیم متن استفاده کنید.`,
         });
         return;
       }
 
       const voiceAId = typeof body.voiceAId === "string" ? body.voiceAId : "arash";
       const voiceBId = typeof body.voiceBId === "string" ? body.voiceBId : "negar";
+      const customVoiceA = sanitizeCustomVoice(body.customVoiceA);
+      const customVoiceB = sanitizeCustomVoice(body.customVoiceB);
 
       const result = await generateDialogueAudio({
         turns: sanitizedTurns,
         voiceAId,
         voiceBId,
+        customVoiceA,
+        customVoiceB,
         toneId,
         pace,
         intensity,
@@ -382,29 +613,35 @@ async function startServer() {
       const body = req.body ?? {};
       const voiceId = typeof body.voiceId === "string" ? body.voiceId : "sara";
       const toneId = typeof body.toneId === "string" ? body.toneId : "documentary";
-      const voice = getVoiceById(voiceId);
+      const customVoice = sanitizeCustomVoice(body.customVoice);
+      const voice = customVoice ?? getVoiceById(voiceId);
       const tone = getToneById(toneId);
-      const cacheKey = `${voice.id}:${tone.id}`;
+      const cacheKey = customVoice ? null : `${voice.id}:${tone.id}`;
 
-      const cached = previewCache.get(cacheKey);
-      if (cached) {
-        res.json({ ...cached, cached: true });
-        return;
+      if (cacheKey) {
+        const cached = previewCache.get(cacheKey);
+        if (cached) {
+          res.json({ ...cached, cached: true });
+          return;
+        }
       }
 
       const result = await generateSingleSpeakerAudio({
         text: voice.previewTextFa,
         voiceId: voice.id,
+        customVoice,
         toneId: tone.id,
-        pace: "normal",
+        pace: voice.recommendedPace ?? "normal",
         intensity: "balanced",
-        engine: voice.prefersStudioEngine ? "studio" : "standard",
+        engine: customVoice || voice.prefersStudioEngine ? "studio" : "standard",
       });
 
-      setPreviewCache(cacheKey, {
-        audioBase64: result.audioBase64,
-        mimeType: result.mimeType,
-      });
+      if (cacheKey) {
+        setPreviewCache(cacheKey, {
+          audioBase64: result.audioBase64,
+          mimeType: result.mimeType,
+        });
+      }
 
       res.json({
         audioBase64: result.audioBase64,
